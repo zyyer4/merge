@@ -46,9 +46,68 @@ local function notify(title, text, dur)
     pcall(function() StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = dur or 3}) end)
 end
 
+----------------------------------------------------------------------
+-- REMOTE RATE LIMITER
+-- Every remote call in this script goes through here. The server's anti-cheat kicks for
+-- "Remote request flooding", so nothing may go out faster than a normal player could send it.
+-- Minimum seconds between two calls of the same remote/action (matched to the game's own client
+-- cooldowns: rep floor 0.1s, punch attackTime 0.35s), plus one overall cap across all remotes.
+-- Raise a number to go slower. Don't lower them unless you want the kick back.
+----------------------------------------------------------------------
+local PACE = {
+    rep = 0.1, punch = 0.3, slam = 0.5, stomp = 0.5,
+    proteinEgg = 0.25,
+    equipPetEvent = 0.12, brawlEvent = 0.3,
+    rebirthRemote = 0.5, changeSpeedSizeRemote = 0.5, openFortuneWheelRemote = 1,
+    areaTravelRemote = 1, cPetShopRemote = 0.25, ultimatesRemote = 0.5, giftRemote = 0.25,
+}
+local DEFAULT_GAP = 0.25      -- any other action (eating items, etc.)
+local GLOBAL_PER_SEC = 18     -- max remote calls per second, all remotes together
+
+local lastSent, recent, rHead, rTail = {}, {}, 1, 0
+local function reserve(key)
+    local now = os.clock()
+    if now - (lastSent[key] or -1e9) < (PACE[key] or DEFAULT_GAP) then return false end
+    while rHead <= rTail and now - recent[rHead] > 1 do recent[rHead] = nil rHead = rHead + 1 end
+    if rTail - rHead + 1 >= GLOBAL_PER_SEC then return false end
+    lastSent[key] = now
+    rTail = rTail + 1
+    recent[rTail] = now
+    return true
+end
+local function waitSlot(key)   -- for calls that must not be skipped (pet swaps, gifts)
+    for _ = 1, 400 do
+        if reserve(key) then return true end
+        task.wait(0.03)
+    end
+    return false
+end
+-- send(remote, mustSend, ...): too-early calls are dropped, or (mustSend) wait their turn
+local function send(remote, mustSend, ...)
+    if not remote then return end
+    if mustSend then
+        if not waitSlot(remote.Name) then return end
+    elseif not reserve(remote.Name) then
+        return
+    end
+    if remote:IsA("RemoteFunction") then return remote:InvokeServer(...) end
+    remote:FireServer(...)
+end
+
+local punchRight = false
 local function fire(...)
     local ev = LP:FindFirstChild("muscleEvent")
-    if ev then pcall(ev.FireServer, ev, ...) end
+    if not ev then return end
+    local key = tostring((...))
+    if key == "punch" then
+        -- one swing per slot, alternating hands like the real Punch tool
+        if not reserve("punch") then return end
+        punchRight = not punchRight
+        pcall(ev.FireServer, ev, "punch", punchRight and "rightHand" or "leftHand")
+        return
+    end
+    if not reserve(key) then return end
+    pcall(ev.FireServer, ev, ...)
 end
 local function hrp() local c = LP.Character return c and c:FindFirstChild("HumanoidRootPart") end
 local function hum() local c = LP.Character return c and c:FindFirstChildOfClass("Humanoid") end
@@ -179,7 +238,7 @@ Main:AddTextBox("Size", function(value)
     if not size then return end
     _G.AutoSize = true
     pcall(function()
-        rEvents.changeSpeedSizeRemote:InvokeServer("changeSize", size)
+        send(rEvents.changeSpeedSizeRemote, false, "changeSize", size)
     end)
 end)
 
@@ -299,7 +358,7 @@ end)
 for _, t in ipairs({"Early Morning", "Dawn", "Morning", "Noon", "Afternoon", "Sunset", "Night", "Midnight"}) do timeDrop:Add(t) end
 
 Main:AddSwitch("Spin Fortune Wheel", loopSwitch("wheel", 1, function()
-    rEvents.openFortuneWheelRemote:InvokeServer("openFortuneWheel", RS.fortuneWheelChances["Fortune Wheel"])
+    send(rEvents.openFortuneWheelRemote, false, "openFortuneWheel", RS.fortuneWheelChances["Fortune Wheel"])
 end))
 
 Main:AddSwitch("Hide Stat Frames", function(on)
@@ -382,14 +441,12 @@ local function useTool(name)
     if name == "Punch" then
         local p = equipTool("Punch")
         if p then
-            if p:FindFirstChild("attackTime") then p.attackTime.Value = 0 end
             fire("punch", "rightHand") fire("punch", "leftHand")
             p:Activate()
         end
     elseif name == "Stomp" or name == "Ground Slam" then
         local t = equipTool(name)
         if t then
-            if t:FindFirstChild("attackTime") then t.attackTime.Value = 0 end
             fire(name == "Stomp" and "stomp" or "slam")
             t:Activate()
         end
@@ -616,12 +673,12 @@ targetSw = Farm:AddSwitch("Auto Rebirth (to target)", function(on)
             notify("Target Reached", tostring(targetRebirths) .. " rebirths", 5)
             return
         end
-        rEvents.rebirthRemote:InvokeServer("rebirthRequest")
+        send(rEvents.rebirthRemote, false, "rebirthRequest")
     end)(on)
 end)
 infiniteSw = Farm:AddSwitch("Auto Rebirth (infinite)", function(on)
     if on and S.rebTarget then targetSw:Set(false) end
-    loopSwitch("rebInf", 0.1, function() rEvents.rebirthRemote:InvokeServer("rebirthRequest") end)(on)
+    loopSwitch("rebInf", 0.1, function() send(rEvents.rebirthRemote, false, "rebirthRequest") end)(on)
 end)
 
 local kingPos = CFrame.new(-8665.4, 17.21, -5792.9)
@@ -658,7 +715,7 @@ local function enterKing()
     local inner = circle:FindFirstChild("circleInner")
     tp(CFrame.new((inner and inner:IsA("BasePart") and inner.Position or kingPortal) + Vector3.new(0, 3, 0)))
     task.wait(0.4)
-    pcall(function() rEvents.areaTravelRemote:InvokeServer("travelToArea", circle) end)
+    pcall(function() send(rEvents.areaTravelRemote, true, "travelToArea", circle) end)
     -- hands off the character while the game moves us
     local t1 = tick()
     while tick() - t1 < 8 and not inKingGym() do task.wait(0.2) end
@@ -687,7 +744,7 @@ Farm:AddSwitch("Fast Rebirths (swaps pets)", function(on)
             local f = LP:FindFirstChild("petsFolder")
             if not f then return end
             for _, folder in ipairs(f:GetChildren()) do
-                for _, pet in ipairs(folder:GetChildren()) do rEvents.equipPetEvent:FireServer("unequipPet", pet) end
+                for _, pet in ipairs(folder:GetChildren()) do send(rEvents.equipPetEvent, true, "unequipPet", pet) end
             end
             task.wait(0.1)
         end
@@ -696,7 +753,7 @@ Farm:AddSwitch("Fast Rebirths (swaps pets)", function(on)
             if not f then return end
             for _, folder in ipairs(f:GetChildren()) do
                 for _, pet in ipairs(folder:GetChildren()) do
-                    if pet.Name == name then rEvents.equipPetEvent:FireServer("equipPet", pet) end
+                    if pet.Name == name then send(rEvents.equipPetEvent, true, "equipPet", pet) end
                 end
             end
         end
@@ -717,7 +774,7 @@ Farm:AddSwitch("Fast Rebirths (swaps pets)", function(on)
             if S.fastReb == id then
                 unequipAll() equipByName("Tribal Overlord")
                 local old = LP.leaderstats.Rebirths.Value
-                repeat rEvents.rebirthRemote:InvokeServer("rebirthRequest") task.wait(0.1)
+                repeat send(rEvents.rebirthRemote, false, "rebirthRequest") task.wait(0.1)
                 until LP.leaderstats.Rebirths.Value > old or S.fastReb ~= id
             end
             task.wait()
@@ -728,14 +785,14 @@ Farm:AddButton("Equip 8x Swift Samurai", function()
     local f = LP:FindFirstChild("petsFolder")
     if not f then return end
     for _, folder in ipairs(f:GetChildren()) do
-        for _, pet in ipairs(folder:GetChildren()) do rEvents.equipPetEvent:FireServer("unequipPet", pet) end
+        for _, pet in ipairs(folder:GetChildren()) do send(rEvents.equipPetEvent, true, "unequipPet", pet) end
     end
     task.wait(0.1)
     local n = 0
     for _, folder in ipairs(f:GetChildren()) do
         for _, pet in ipairs(folder:GetChildren()) do
             if pet.Name == "Swift Samurai" and n < 8 then
-                rEvents.equipPetEvent:FireServer("equipPet", pet)
+                send(rEvents.equipPetEvent, true, "equipPet", pet)
                 n = n + 1
             end
         end
@@ -795,7 +852,6 @@ local function hit(p, noTP)
     local tool = c:FindFirstChild("Punch")
     if not tool then ensurePunch() tool = c:FindFirstChild("Punch") end
     if tool then
-        if tool:FindFirstChild("attackTime") then tool.attackTime.Value = 0 end
         pcall(function() tool:Activate() end)      -- the real swing (animation + punch event)
     end
     for _, h in ipairs(hands) do
@@ -809,13 +865,13 @@ Kill:AddLabel("Setup").TextSize = 22
 local killPetDrop = Kill:AddDropdown("Select Pet (damage / durability)", function(name)
     local f = LP.petsFolder
     for _, folder in ipairs(f:GetChildren()) do
-        for _, pet in ipairs(folder:GetChildren()) do rEvents.equipPetEvent:FireServer("unequipPet", pet) end
+        for _, pet in ipairs(folder:GetChildren()) do send(rEvents.equipPetEvent, true, "unequipPet", pet) end
     end
     task.wait(0.2)
     local n = 0
     for _, pet in ipairs(f.Unique:GetChildren()) do
         if pet.Name == name and n < 8 then
-            rEvents.equipPetEvent:FireServer("equipPet", pet)
+            send(rEvents.equipPetEvent, true, "equipPet", pet)
             n = n + 1
             task.wait(0.1)
         end
@@ -938,7 +994,6 @@ Kill:AddLabel("Punching").TextSize = 22
 Kill:AddSwitch("Auto Punch", loopSwitch("autoPunch", 0.05, function()
     local p = equipTool("Punch")
     if p then
-        if p:FindFirstChild("attackTime") then p.attackTime.Value = 0 end
         p:Activate()
     end
 end, function(on) if not on then unequipTool("Punch") end end))
@@ -949,7 +1004,6 @@ end))
 Kill:AddSwitch("Auto Slam", loopSwitch("autoSlam", 0.1, function()
     local t = equipTool("Ground Slam")
     if t then
-        if t:FindFirstChild("attackTime") then t.attackTime.Value = 0 end
         fire("slam")
         t:Activate()
     end
@@ -984,9 +1038,9 @@ end
 local function joinBrawl()
     local round = bcfg("brawlRound")
     if round then
-        rEvents.brawlEvent:FireServer("joinBrawl", round.Value)
+        send(rEvents.brawlEvent, false, "joinBrawl", round.Value)
     else
-        rEvents.brawlEvent:FireServer("joinBrawl")                   -- older versions: no round argument
+        send(rEvents.brawlEvent, false, "joinBrawl")                   -- older versions: no round argument
     end
 end
 local lastJoinedRound = -1
@@ -1056,7 +1110,7 @@ Kill:AddSwitch("Follow Player", loopSwitch("follow", 0.01, function()
     end
 end))
 Kill:AddButton("Size NaN", function()
-    pcall(function() rEvents.changeSpeedSizeRemote:InvokeServer("changeSize", 0 / 0) end)
+    pcall(function() send(rEvents.changeSpeedSizeRemote, false, "changeSize", 0 / 0) end)
 end)
 
 ----------------------------------------------------------------------
@@ -1085,7 +1139,7 @@ for _, n in ipairs(petList) do pd:Add(n) end
 local function buyer(getName)
     return function()
         local item = RS.cPetShopFolder:FindFirstChild(getName())
-        if item then RS.cPetShopRemote:InvokeServer(item) end
+        if item then send(RS.cPetShopRemote, false, item) end
     end
 end
 Pets:AddSwitch("Auto Buy Pet", loopSwitch("buyPet", 0.1, buyer(function() return selPet end)))
@@ -1097,7 +1151,7 @@ Pets:AddLabel("Ultimates").TextSize = 22
 local ud = Pets:AddDropdown("Select Ultimate", function(t) selUlt = t end)
 for _, n in ipairs({"+1 Daily Spin", "+1 Pet Slot", "+10 Item Capacity", "+5% Rep Speed", "Demon Damage", "Galaxy Gains", "Golden Rebirth", "Jungle Swift", "Muscle Mind", "x2 Chest Rewards", "x2 Quest Rewards"}) do ud:Add(n) end
 Pets:AddSwitch("Auto Upgrade Ultimate", loopSwitch("buyUlt", 1, function()
-    if selUlt then rEvents.ultimatesRemote:InvokeServer("upgradeUltimate", selUlt) end
+    if selUlt then send(rEvents.ultimatesRemote, false, "upgradeUltimate", selUlt) end
 end))
 
 ----------------------------------------------------------------------
@@ -1132,7 +1186,7 @@ Inv:AddButton("Gift", function()
     for _ = 1, giftAmount do
         local item = LP.consumablesFolder:FindFirstChild(giftItem)
         if not item then break end
-        rEvents.giftRemote:InvokeServer("giftRequest", giftPlayer, item)
+        send(rEvents.giftRemote, true, "giftRequest", giftPlayer, item)
         task.wait(0.1)
     end
 end)
@@ -1383,7 +1437,6 @@ function mw.punch(targetRoot)
     local c = LP.Character
     local p = equipTool("Punch")
     if p then
-        if p:FindFirstChild("attackTime") then p.attackTime.Value = 0 end
         pcall(function() p:Activate() end)
     end
     if c and targetRoot then
