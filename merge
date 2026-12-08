@@ -205,6 +205,7 @@ local Inv = window:AddTab("Inventory")
 local Tele = window:AddTab("Teleport")
 local StatsT = window:AddTab("Stats")
 local Calc = window:AddTab("Calculator")
+local RebirthCalc = window:AddTab("Rebirth Calculator")
 local Music = window:AddTab("Music")
 
 Main:Show()
@@ -1335,6 +1336,144 @@ local function packCalc(title, inputTitle, factor)
 end
 packCalc("Pack Damage Calculator", "Base strength", 0.10)
 packCalc("Pack Durability Calculator", "Base durability", 1.5)
+
+----------------------------------------------------------------------
+-- REBIRTH GLITCH CALCULATOR (standalone math; no game data accessed)
+----------------------------------------------------------------------
+local RB_ROCKS = {
+    {"Industrial", 40500}, {"Ancient Jungle", 16250}, {"Muscle King", 12500},
+    {"Legends", 2500}, {"Inferno", 1125}, {"Mystic", 750}, {"Frozen", 375},
+    {"Golden", 200}, {"Large", 75}, {"Punching", 50}, {"Tiny", 25},
+}
+local RB_RARITIES = {
+    {"Basic pet", 250, 250, 1}, {"Uncommon pet", 500, 500, 2},
+    {"Rare pet", 750, 750, 3}, {"Epic pet", 1000, 1000, 4},
+    {"Unique pet", 1250, 1250, 5}, {"Unique aura", 3000, 1500, 5},
+}
+local RB_MAX_LEVEL = 20
+local rbRebirths, rbLevel, rbXP = 18980, 1, 0
+local rbRockIndex, rbRarityIndex = 3, 5
+
+local function rbComma(n)
+    local s = tostring(math.floor(n))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    return (out:gsub("^,", ""))
+end
+local function rbCum(a, d, level)
+    return a * (level - 1) + d * ((level - 1) * (level - 2) // 2)
+end
+local function rbToState(a, d, total)
+    for level = 1, RB_MAX_LEVEL - 1 do
+        if total < rbCum(a, d, level + 1) then
+            return level, total - rbCum(a, d, level)
+        end
+    end
+end
+local function rbSetText(label, text)
+    pcall(function() label.Text = text end)
+end
+
+RebirthCalc:AddLabel("REBIRTH GLITCH CALCULATOR").TextSize = 22
+RebirthCalc:AddLabel("Math-only calculator: enter rebirths, level, and XP. It does not read or change game data.")
+local rbInput = RebirthCalc:AddFolder("Start State")
+local rbRebirthInput = rbInput:AddTextBox("Rebirths", function(t)
+    local n = tonumber(t)
+    if n then rbRebirths = n end
+end, {["clear"] = false})
+local rbLevelInput = rbInput:AddTextBox("Start level (1-19)", function(t)
+    local n = tonumber(t)
+    if n then rbLevel = n end
+end, {["clear"] = false})
+local rbXPInput = rbInput:AddTextBox("XP in that level", function(t)
+    local n = tonumber(t)
+    if n then rbXP = n end
+end, {["clear"] = false})
+
+local rbChoices = RebirthCalc:AddFolder("Rock and Rarity")
+local rbRockDrop = rbChoices:AddDropdown("Rock", function(selection)
+    for i, entry in ipairs(RB_ROCKS) do
+        if entry[1] == selection then rbRockIndex = i break end
+    end
+end)
+for _, entry in ipairs(RB_ROCKS) do rbRockDrop:Add(entry[1]) end
+local rbRarityDrop = rbChoices:AddDropdown("Rarity", function(selection)
+    for i, entry in ipairs(RB_RARITIES) do
+        if entry[1] == selection then rbRarityIndex = i break end
+    end
+end)
+for _, entry in ipairs(RB_RARITIES) do rbRarityDrop:Add(entry[1]) end
+
+local rbXPResult = RebirthCalc:AddLabel("XP per rep: -")
+local rbVerdict = RebirthCalc:AddLabel("Enter values and press Calculate.")
+local rbResults = RebirthCalc:AddLabel("Results will appear here.")
+RebirthCalc:AddButton("Calculate Rebirth Glitch", function()
+    local rock = RB_ROCKS[rbRockIndex][2]
+    local rarity = RB_RARITIES[rbRarityIndex]
+    local a, d, per = rarity[2], rarity[3], rarity[4]
+    local reb, level, xp = rbRebirths, rbLevel, rbXP
+    if reb < 0 or reb % 1 ~= 0 or level < 1 or level > 19 or level % 1 ~= 0
+        or xp < 0 or xp >= a + d * (level - 1) then
+        rbSetText(rbXPResult, "XP per rep: -")
+        rbSetText(rbVerdict, "Check numbers: whole-number rebirths, level 1-19, and XP below the level cost.")
+        rbSetText(rbResults, "")
+        return
+    end
+
+    local milli = (reb + 20) * rock
+    local exact = milli % 1000 == 0
+    rbSetText(rbXPResult, "XP per rep: " .. rbComma(milli // 1000)
+        .. (exact and "" or "." .. string.format("%03d", milli % 1000)))
+    if not exact then
+        rbSetText(rbVerdict, "XP per rep is not a whole number, so this cannot glitch on this rock.")
+        rbSetText(rbResults, "")
+        return
+    end
+
+    local earnedXP = milli // 1000
+    local startTotal = rbCum(a, d, level) + xp
+    local hitLevel
+    for target = level + 1, RB_MAX_LEVEL do
+        if startTotal + earnedXP == rbCum(a, d, target) then hitLevel = target end
+    end
+    rbSetText(rbVerdict, hitLevel
+        and string.format("GLITCH WORKS! Level %d + %s XP lands on level %d for +%d stats per punch.",
+            level, rbComma(xp), hitLevel, (hitLevel - level) * per)
+        or string.format("Level %d + %s XP will not glitch here. See working start states below.",
+            level, rbComma(xp)))
+
+    local lines = {"START STATES THAT WORK"}
+    local found = false
+    for target = 2, RB_MAX_LEVEL do
+        local total = rbCum(a, d, target) - earnedXP
+        if total >= 0 then
+            local startLevel, startXP = rbToState(a, d, total)
+            if startLevel then
+                found = true
+                table.insert(lines, string.format("Lvl %d + %s XP -> Lvl %d (+%d)",
+                    startLevel, rbComma(startXP), target, (target - startLevel) * per))
+            end
+        end
+    end
+    if not found then table.insert(lines, "None at these rebirths.") end
+
+    table.insert(lines, "")
+    table.insert(lines, "REBIRTHS THAT WORK FROM YOUR START")
+    local any = false
+    for target = level + 1, RB_MAX_LEVEL do
+        local neededXP = rbCum(a, d, target) - startTotal
+        if (neededXP * 1000) % rock == 0 then
+            local neededRebirths = (neededXP * 1000) // rock - 20
+            if neededRebirths >= 0 then
+                any = true
+                table.insert(lines, string.format("Lvl %d: %s rebirths (+%d)%s",
+                    target, rbComma(neededRebirths), (target - level) * per,
+                    neededRebirths == reb and "  <- you" or ""))
+            end
+        end
+    end
+    if not any then table.insert(lines, "None on this rock from this start state.") end
+    rbSetText(rbResults, table.concat(lines, "\n"))
+end)
 
 ----------------------------------------------------------------------
 -- MUSIC
