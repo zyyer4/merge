@@ -197,6 +197,7 @@ setupAntiAFK()
 ----------------------------------------------------------------------
 local Info = window:AddTab("Info")
 local Main = window:AddTab("Main")
+local Rebirth = window:AddTab("Rebirth")
 local Farm = window:AddTab("Farming")
 local Kill = window:AddTab("Killing")
 local MW = window:AddTab("Warrior Killer")
@@ -204,7 +205,6 @@ local Inv = window:AddTab("Inventory")
 local Tele = window:AddTab("Teleport")
 local StatsT = window:AddTab("Stats")
 local Calc = window:AddTab("Calculator")
-local Rebirth = window:AddTab("Rebirth")
 local RebirthCalc = window:AddTab("Rebirth Calculator")
 local Music = window:AddTab("Music")
 
@@ -1353,7 +1353,7 @@ end)
 ----------------------------------------------------------------------
 -- PETS / CRYSTALS
 ----------------------------------------------------------------------
-Inv:AddLabel("Pets").TextSize = 22
+Inv:AddLabel("Pet Shop").TextSize = 22
 local petList = {
     "Blue Birdie", "Orange Hedgehog", "Red Kitty", "Blue Bunny", "Silver Dog",
     "Dark Vampy", "Dark Golem", "Green Butterfly", "Yellow Butterfly",
