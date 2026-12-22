@@ -57,7 +57,7 @@ end
 local PACE = {
     rep = 0.1, punch = 0.3, slam = 0.5, stomp = 0.5,
     proteinEgg = 0.25,
-    equipPetEvent = 0.12, brawlEvent = 0.3,
+    equipPetEvent = 0.55, brawlEvent = 0.3,
     rebirthRemote = 0.5, changeSpeedSizeRemote = 0.5, openFortuneWheelRemote = 1,
     areaTravelRemote = 1, cPetShopRemote = 0.25, ultimatesRemote = 0.5, giftRemote = 0.25,
 }
@@ -772,11 +772,21 @@ local function frRequirement(rebirths)
         end
     end
     -- 2) same formula by hand
-    local n = 0
+    local n, seen = 0, {}
     local ep = LP:FindFirstChild("equippedPets")
-    if ep then
-        for _, v in ipairs(ep:GetChildren()) do
-            if v:IsA("ObjectValue") and v.Value and v.Value.Name == SALLY then n = n + 1 end
+    local character = LP.Character
+    if ep and character then
+        for _, slot in ipairs(ep:GetChildren()) do
+            local model = slot:IsA("ObjectValue") and slot.Value
+            local petReference = slot:FindFirstChild("petReference")
+            local pet = petReference and petReference:IsA("ObjectValue") and petReference.Value
+            -- The game counts the equipped character model by name, but its unique
+            -- inventory pet is stored in slot.petReference.Value.
+            if model and model:IsA("Model") and model.Parent == character
+                and model.Name == SALLY and pet and not seen[pet] then
+                seen[pet] = true
+                n = n + 1
+            end
         end
     end
     local gold = LP:GetAttribute("UltimateGoldenRebirth")
@@ -808,9 +818,15 @@ local function frEquipped()
     local set, list = {}, {}
     local ep = LP:FindFirstChild("equippedPets")
     if ep then
-        for _, c in ipairs(ep:GetChildren()) do
-            local v = c:IsA("ObjectValue") and c.Value
-            if v then set[v] = true table.insert(list, v) end
+        for _, slot in ipairs(ep:GetChildren()) do
+            -- The game's own checkIfPetIsEquipped function identifies equipped pets
+            -- by slot.petReference.Value, not by slot.Value (the follower Model).
+            local petReference = slot:FindFirstChild("petReference")
+            local pet = petReference and petReference:IsA("ObjectValue") and petReference.Value
+            if pet and pet.Parent and not set[pet] then
+                set[pet] = true
+                table.insert(list, pet)
+            end
         end
     end
     return set, list
@@ -829,26 +845,26 @@ end
 
 local function frUsable(p)   -- some pets need a number of rebirths before they can be equipped
     local r = p:FindFirstChild("requiredRebirths")
-    return not (r and tonumber(r.Value) and r.Value > LP.leaderstats.Rebirths.Value)
+    local required = r and tonumber(r.Value)
+    local stats = LP:FindFirstChild("leaderstats")
+    local rebirths = stats and stats:FindFirstChild("Rebirths")
+    return not (required and rebirths and required > tonumber(rebirths.Value))
 end
 
 local function frSlots()
-    if FR.slotOverride then return FR.slotOverride end
+    -- Match the game's own globalFunctions.findEmptyPetSlot calculation:
+    -- base 2 (3 with Premium), +2 Pet Slots pass, and +1 Pet Slot ultimate.
     local n = (LP.MembershipType == Enum.MembershipType.Premium) and 3 or 2
     local gp = LP:FindFirstChild("ownedGamepasses")
-    if gp then
-        if gp:FindFirstChild("+2 Pet Slots") then n = n + 2 end
-        if gp:FindFirstChild("+3 Pet Slots") then n = n + 3 end
+    if gp and gp:FindFirstChild("+2 Pet Slots") then n = n + 2 end
+    local uf = LP:FindFirstChild("ultimatesFolder")
+    local u = uf and uf:FindFirstChild("+1 Pet Slot")
+    if u and (u:IsA("IntValue") or u:IsA("NumberValue")) then
+        n = n + math.max(0, u.Value)
     end
-    local ua = LP:GetAttribute("UltimatePetSlot")
-    if type(ua) == "number" then
-        n = n + ua
-    else
-        local uf = LP:FindFirstChild("ultimatesFolder")
-        local u = uf and uf:FindFirstChild("+1 Pet Slot")
-        if u and type(u.Value) == "number" then n = n + u.Value end
-    end
-    if LP:GetAttribute("IndustrialPetSlot") == 1 then n = n + 1 end
+    n = math.clamp(math.floor(n), 1, 10)
+    -- The override can lower the number used, but cannot exceed the game's real capacity.
+    if FR.slotOverride then n = math.min(n, math.floor(FR.slotOverride)) end
     return n
 end
 
@@ -895,26 +911,80 @@ local function frMatches(wanted)
     return true
 end
 
+local function frWaitEquipped(pet, shouldBeEquipped, alive, timeout)
+    local started = os.clock()
+    repeat
+        if not alive() then return false end
+        local set = frEquipped()
+        if (set[pet] == true) == shouldBeEquipped then return true end
+        task.wait(0.05)
+    until os.clock() - started >= (timeout or 2)
+    local set = frEquipped()
+    return (set[pet] == true) == shouldBeEquipped
+end
+
+-- Swap sequentially. The previous version sent all unequips and equips back-to-back;
+-- the server could still see the old loadout and reject the new pets because slots were full.
 local function frSetLoadout(wanted, alive)
     local want = {}
     for _, p in ipairs(wanted) do want[p] = true end
-    for _ = 1, 3 do
-        if not alive() then return false end
-        local _, list = frEquipped()
-        for _, p in ipairs(list) do
-            if not want[p] then send(rEvents.equipPetEvent, true, "unequipPet", p) end
+    local equipRemote = rEvents:FindFirstChild("equipPetEvent")
+    if not equipRemote then return false, "equipPetEvent remote was not found" end
+    local lastReason = "server did not confirm the new pet loadout"
+
+    for attempt = 1, 3 do
+        if not alive() then return false, "stopped" end
+        local attemptFailed = false
+
+        -- Free the old slots and wait for each server-side change before equipping anything.
+        local _, current = frEquipped()
+        for _, p in ipairs(current) do
+            if not alive() then return false, "stopped" end
+            if not want[p] then
+                local ok, err = pcall(function()
+                    send(equipRemote, true, "unequipPet", p)
+                end)
+                if not ok then return false, "unequip request failed: " .. tostring(err) end
+                if not frWaitEquipped(p, false, alive, 2.5) then
+                    lastReason = "server did not confirm unequipping " .. p.Name
+                    attemptFailed = true
+                    break
+                end
+            end
         end
-        local set = frEquipped()
-        for _, p in ipairs(wanted) do
-            if not set[p] then send(rEvents.equipPetEvent, true, "equipPet", p) end
+
+        -- Do not equip replacements until every old pet has actually left the equipped list.
+        if not attemptFailed then
+            for _, p in ipairs(wanted) do
+                if not alive() then return false, "stopped" end
+                local set = frEquipped()
+                if not set[p] then
+                    local ok, err = pcall(function()
+                        send(equipRemote, true, "equipPet", p)
+                    end)
+                    if not ok then return false, "equip request failed for " .. p.Name .. ": " .. tostring(err) end
+                    if not frWaitEquipped(p, true, alive, 2.5) then
+                        lastReason = "server did not equip " .. p.Name .. " (check pet slot limit / rebirth requirement)"
+                        attemptFailed = true
+                        break
+                    end
+                end
+            end
         end
-        local t0 = tick()
-        while tick() - t0 < 1.5 do
+
+        local started = os.clock()
+        while alive() and os.clock() - started < 1 do
             if frMatches(wanted) then return true end
-            task.wait(0.1)
+            task.wait(0.05)
         end
+        if frMatches(wanted) then return true end
+        task.wait(0.25 * attempt)
     end
-    return frMatches(wanted)
+
+    local _, current = frEquipped()
+    local names = {}
+    for _, pet in ipairs(current) do table.insert(names, pet.Name) end
+    return false, lastReason .. "; equipped now: " .. (#names > 0 and table.concat(names, ", ") or "none")
 end
 
 local function frPlan()
@@ -951,12 +1021,23 @@ local function frRun(id)
     local function alive() return S.fastReb == id end
     while alive() do
         local p = frPlan()
+        if #p.sallies == 0 then
+            frStatus(("No usable Speedy Sally found (owned: %d, slots: %d). Check your pet inventory."):format(p.owned, p.slots))
+            S.fastReb = nil
+            break
+        end
+
         local target = p.target
         for _ = 1, 3 do
             if not alive() then break end
             if #p.farm > 0 and not frMatches(p.farm) then
                 frStatus("Swapping to farm pets...")
-                frSetLoadout(p.farm, alive)
+                local ok, reason = frSetLoadout(p.farm, alive)
+                if not ok then
+                    frStatus("Farm-pet swap failed: " .. tostring(reason))
+                    S.fastReb = nil
+                    break
+                end
             end
             local gap = 1 / math.max(FR.repsPerSec, 0.5)
             local lastShown = 0
@@ -970,8 +1051,17 @@ local function frRun(id)
                 task.wait(gap)
             end
             if not alive() then break end
-            frStatus("Swapping to Speedy Sally...")
-            if #p.sallies > 0 then frSetLoadout(p.sallies, alive) end
+            frStatus("Swapping to Speedy Sally (0/" .. tostring(#p.sallies) .. ")...")
+            local swapped, reason = frSetLoadout(p.sallies, alive)
+            if not swapped then
+                local _, equippedNow = frEquipped()
+                local sallyNow = 0
+                for _, pet in ipairs(equippedNow) do if pet.Name == SALLY then sallyNow = sallyNow + 1 end end
+                frStatus(("Speedy Sally swap failed (%d/%d equipped): %s"):format(sallyNow, #p.sallies, tostring(reason)))
+                S.fastReb = nil
+                break
+            end
+            frStatus(("Speedy Sally equipped (%d/%d). Checking rebirth..."):format(#p.sallies, #p.sallies))
             local need = frRequirement(LP.leaderstats.Rebirths.Value)   -- the game's real number, Sallys on
             if LP.leaderstats.Strength.Value >= need then
                 frStatus("Rebirthing...")
@@ -979,16 +1069,29 @@ local function frRun(id)
                 break
             end
             target = need   -- estimate was low (slots / Golden Rebirth differ): farm up to the real number
+            -- Return to the strength pets before continuing to farm.
+            if #p.farm > 0 and not frSetLoadout(p.farm, alive) then
+                frStatus("Could not restore farm pets after the Sally check.")
+                S.fastReb = nil
+                break
+            end
         end
         task.wait(0.1)
     end
-    frStatus("Stopped.")
 end
 
 Rebirth:AddSwitch("Fast Rebirths (farm pets -> Speedy Sally)", function(on)
     S.fastReb = on and {} or nil
-    if not on then return end
-    task.spawn(frRun, S.fastReb)
+    if not on then frStatus("Stopped.") return end
+    frStatus("Starting Fast Rebirth...")
+    local id = S.fastReb
+    task.spawn(function()
+        local ok, err = pcall(function() frRun(id) end)
+        if not ok then
+            if S.fastReb == id then S.fastReb = nil end
+            frStatus("Fast Rebirth error: " .. tostring(err))
+        end
+    end)
 end)
 FR.label = Rebirth:AddLabel("Fast Rebirth: idle")
 Rebirth:AddTextBox("Farm pet nickname (blank = highest strength)", function(t)
@@ -1016,6 +1119,33 @@ Rebirth:AddButton("Show Fast Rebirth plan", function()
     frStatus(("Need %s -> %s with %d Speedy Sally (own %d, %d slots). Farm pets (%s): %s"):format(
         fmt(p.full), fmt(p.target), #p.sallies, p.owned, p.slots,
         p.auto and "highest strength" or "nickname", #names > 0 and table.concat(names, ", ") or "none found"))
+end)
+Rebirth:AddButton("Test Speedy Sally swap", function()
+    if S.fastReb then
+        frStatus("Turn off Fast Rebirth before running the swap test.")
+        return
+    end
+    task.spawn(function()
+        local sallies, owned = frPickSallies()
+        if #sallies == 0 then
+            frStatus(("No usable Speedy Sally found (owned: %d, slots: %d). Check your inventory."):format(owned, frSlots()))
+            return
+        end
+        local _, previousLoadout = frEquipped()
+        frStatus(("Testing Speedy Sally swap (0/%d)..."):format(#sallies))
+        local ok, reason = frSetLoadout(sallies, function() return true end)
+        if not ok then
+            frStatus("Test failed: " .. tostring(reason))
+            return
+        end
+        frStatus(("Test passed: %d Speedy Sally equipped. Restoring previous pets..."):format(#sallies))
+        local restored, restoreReason = frSetLoadout(previousLoadout, function() return true end)
+        if restored then
+            frStatus("Test passed: Speedy Sally swap works; previous pets restored.")
+        else
+            frStatus("Sally swap worked, but restoring the previous pets failed: " .. tostring(restoreReason))
+        end
+    end)
 end)
 end
 Farm:AddButton("Equip 8x Swift Samurai", function()
