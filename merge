@@ -736,52 +736,288 @@ Farm:AddSwitch("Auto Teleport to Muscle King", loopSwitch("king", 0.1, function(
     end
 end))
 
-Farm:AddSwitch("Fast Rebirths (swaps pets)", function(on)
-    S.fastReb = on and {} or nil
-    if not on then return end
-    local id = S.fastReb
-    task.spawn(function()
-        local function unequipAll()
-            local f = LP:FindFirstChild("petsFolder")
-            if not f then return end
-            for _, folder in ipairs(f:GetChildren()) do
-                for _, pet in ipairs(folder:GetChildren()) do send(rEvents.equipPetEvent, true, "unequipPet", pet) end
+do
+-- FAST REBIRTH (farm with your best pets, rebirth with Speedy Sally)
+--  1. equips your FARM pets: the ones with the nickname you type below, or (blank) your highest-strength pets
+--  2. farms strength until you have enough for the DISCOUNTED requirement
+--       every equipped Speedy Sally takes 10% off (+ Golden Rebirth), game floor is 90% off
+--       e.g. 5 Speedy Sally = -50%: a 94.9M rebirth only needs ~47.5M strength
+--  3. swaps to as many Speedy Sally as fit, checks the game's own number, rebirths
+--  4. swaps back to the farm pets and repeats
+-- Pet swaps and reps go through the rate limiter at the top of this script.
+local FR = {
+    farmNick = "",        -- nickname of your farm pets (set it with the Rename button on the pet card)
+    slotOverride = nil,   -- total pet slots; nil = work it out from gamepasses / ultimates
+    sallyCap = nil,       -- max Speedy Sally to use; nil = as many as you own and have slots for
+    repsPerSec = 10,      -- the limiter allows 10/s max (PACE.rep)
+}
+local SALLY, SALLY_GAME_CAP = "Speedy Sally", 9   -- the game ignores more than 9
+
+local function frStatus(text)
+    if FR.label then pcall(function() FR.label.Text = text end) end
+end
+
+-- ---------------------------------------------------------------- game numbers
+local function frRequirement(rebirths)
+    -- 1) the game's own function = exactly what the rebirth button checks (uses the pets equipped RIGHT NOW)
+    local gf
+    for _, d in ipairs(RS:GetDescendants()) do
+        if d:IsA("ModuleScript") and d.Name:lower() == "globalfunctions" then gf = d break end
+    end
+    if gf then
+        local ok, mod = pcall(require, gf)
+        if ok and type(mod) == "table" and type(mod.calculateRequiredRebirthStrength) == "function" then
+            local ok2, need = pcall(mod.calculateRequiredRebirthStrength, rebirths, LP)
+            if ok2 and type(need) == "number" then return need end
+        end
+    end
+    -- 2) same formula by hand
+    local n = 0
+    local ep = LP:FindFirstChild("equippedPets")
+    if ep then
+        for _, v in ipairs(ep:GetChildren()) do
+            if v:IsA("ObjectValue") and v.Value and v.Value.Name == SALLY then n = n + 1 end
+        end
+    end
+    local gold = LP:GetAttribute("UltimateGoldenRebirth")
+    gold = type(gold) == "number" and math.max(gold, 0) or 0
+    local f = math.max(1 - (math.min(n, SALLY_GAME_CAP) * 10 + gold * 10) / 100, 0.1)
+    return (10000 + rebirths * 5000) * f
+end
+
+-- discount multiplier for n equipped Speedy Sally (same maths as the game, incl. Golden Rebirth)
+local function frFactor(n)
+    local gold = LP:GetAttribute("UltimateGoldenRebirth")
+    gold = type(gold) == "number" and math.max(gold, 0) or 0
+    return math.max(1 - (math.min(n, SALLY_GAME_CAP) * 10 + gold * 10) / 100, 0.1)
+end
+
+-- ---------------------------------------------------------------- pets
+local function frAllPets()
+    local out = {}
+    local pf = LP:FindFirstChild("petsFolder")
+    if pf then
+        for _, folder in ipairs(pf:GetChildren()) do
+            for _, p in ipairs(folder:GetChildren()) do table.insert(out, p) end
+        end
+    end
+    return out
+end
+
+local function frEquipped()
+    local set, list = {}, {}
+    local ep = LP:FindFirstChild("equippedPets")
+    if ep then
+        for _, c in ipairs(ep:GetChildren()) do
+            local v = c:IsA("ObjectValue") and c.Value
+            if v then set[v] = true table.insert(list, v) end
+        end
+    end
+    return set, list
+end
+
+local function frNick(p)
+    local c = p:FindFirstChild("chosenName")
+    return (c and c:IsA("StringValue")) and c.Value or p.Name
+end
+
+local function frStrength(p)
+    local pf = p:FindFirstChild("perksFolder")
+    local s = pf and pf:FindFirstChild("strength")
+    return s and tonumber(s.Value) or 0
+end
+
+local function frUsable(p)   -- some pets need a number of rebirths before they can be equipped
+    local r = p:FindFirstChild("requiredRebirths")
+    return not (r and tonumber(r.Value) and r.Value > LP.leaderstats.Rebirths.Value)
+end
+
+local function frSlots()
+    if FR.slotOverride then return FR.slotOverride end
+    local n = (LP.MembershipType == Enum.MembershipType.Premium) and 3 or 2
+    local gp = LP:FindFirstChild("ownedGamepasses")
+    if gp then
+        if gp:FindFirstChild("+2 Pet Slots") then n = n + 2 end
+        if gp:FindFirstChild("+3 Pet Slots") then n = n + 3 end
+    end
+    local ua = LP:GetAttribute("UltimatePetSlot")
+    if type(ua) == "number" then
+        n = n + ua
+    else
+        local uf = LP:FindFirstChild("ultimatesFolder")
+        local u = uf and uf:FindFirstChild("+1 Pet Slot")
+        if u and type(u.Value) == "number" then n = n + u.Value end
+    end
+    if LP:GetAttribute("IndustrialPetSlot") == 1 then n = n + 1 end
+    return n
+end
+
+local function frPickSallies()
+    local owned = {}
+    for _, p in ipairs(frAllPets()) do
+        if p.Name == SALLY and frUsable(p) then table.insert(owned, p) end
+    end
+    local set = frEquipped()
+    table.sort(owned, function(a, b) return (set[a] and 1 or 0) > (set[b] and 1 or 0) end)   -- fewer swaps
+    local n = math.min(#owned, frSlots(), SALLY_GAME_CAP, FR.sallyCap or SALLY_GAME_CAP)
+    local out = {}
+    for i = 1, n do out[i] = owned[i] end
+    return out, #owned
+end
+
+local function frPickFarm()
+    local nick = (FR.farmNick or ""):lower()
+    local function collect(byNick)
+        local pool = {}
+        for _, p in ipairs(frAllPets()) do
+            if p.Name ~= SALLY and frUsable(p) and (not byNick or frNick(p):lower() == nick) then
+                table.insert(pool, p)
             end
+        end
+        return pool
+    end
+    local byNick = nick ~= ""
+    local pool = collect(byNick)
+    if #pool == 0 and byNick then byNick = false pool = collect(false) end   -- nickname matched nothing
+    table.sort(pool, function(a, b) return frStrength(a) > frStrength(b) end)
+    local out = {}
+    for i = 1, math.min(frSlots(), #pool) do out[i] = pool[i] end
+    return out, not byNick
+end
+
+-- true when exactly `wanted` is equipped
+local function frMatches(wanted)
+    local want = {}
+    for _, p in ipairs(wanted) do want[p] = true end
+    local set, list = frEquipped()
+    for _, p in ipairs(wanted) do if not set[p] then return false end end
+    for _, p in ipairs(list) do if not want[p] then return false end end
+    return true
+end
+
+local function frSetLoadout(wanted, alive)
+    local want = {}
+    for _, p in ipairs(wanted) do want[p] = true end
+    for _ = 1, 3 do
+        if not alive() then return false end
+        local _, list = frEquipped()
+        for _, p in ipairs(list) do
+            if not want[p] then send(rEvents.equipPetEvent, true, "unequipPet", p) end
+        end
+        local set = frEquipped()
+        for _, p in ipairs(wanted) do
+            if not set[p] then send(rEvents.equipPetEvent, true, "equipPet", p) end
+        end
+        local t0 = tick()
+        while tick() - t0 < 1.5 do
+            if frMatches(wanted) then return true end
             task.wait(0.1)
         end
-        local function equipByName(name)
-            local f = LP:FindFirstChild("petsFolder")
-            if not f then return end
-            for _, folder in ipairs(f:GetChildren()) do
-                for _, pet in ipairs(folder:GetChildren()) do
-                    if pet.Name == name then send(rEvents.equipPetEvent, true, "equipPet", pet) end
+    end
+    return frMatches(wanted)
+end
+
+local function frPlan()
+    local sallies, owned = frPickSallies()
+    local farm, auto = frPickFarm()
+    local cur = frRequirement(LP.leaderstats.Rebirths.Value)
+    local _, list = frEquipped()
+    local c = 0
+    for _, p in ipairs(list) do if p.Name == SALLY then c = c + 1 end end
+    local full = cur / frFactor(c)
+    return {sallies = sallies, owned = owned, farm = farm, auto = auto,
+            full = full, target = full * frFactor(#sallies), slots = frSlots()}
+end
+
+-- ---------------------------------------------------------------- the loop
+local function frTryRebirth(alive)
+    local before = LP.leaderstats.Rebirths.Value
+    for _ = 1, 8 do
+        if not alive() or LP.leaderstats.Rebirths.Value > before then break end
+        local ok, accepted = pcall(function()
+            return send(rEvents.rebirthRemote, true, "rebirthRequest")
+        end)
+        if ok and accepted == true then
+            local t0 = tick()
+            while alive() and LP.leaderstats.Rebirths.Value <= before and tick() - t0 < 2 do task.wait(0.05) end
+            break
+        end
+        task.wait(0.4)
+    end
+    return LP.leaderstats.Rebirths.Value > before
+end
+
+local function frRun(id)
+    local function alive() return S.fastReb == id end
+    while alive() do
+        local p = frPlan()
+        local target = p.target
+        for _ = 1, 3 do
+            if not alive() then break end
+            if #p.farm > 0 and not frMatches(p.farm) then
+                frStatus("Swapping to farm pets...")
+                frSetLoadout(p.farm, alive)
+            end
+            local gap = 1 / math.max(FR.repsPerSec, 0.5)
+            local lastShown = 0
+            while alive() and LP.leaderstats.Strength.Value < target do
+                fire("rep")
+                if tick() - lastShown > 1 then
+                    lastShown = tick()
+                    frStatus(("Farming %s / %s  (%d farm pets, then %d Speedy Sally)"):format(
+                        fmt(LP.leaderstats.Strength.Value), fmt(target), #p.farm, #p.sallies))
                 end
+                task.wait(gap)
             end
-        end
-        local function required()
-            local base = 10000 + 5000 * LP.leaderstats.Rebirths.Value
-            local g = LP:FindFirstChild("ultimatesFolder") and LP.ultimatesFolder:FindFirstChild("Golden Rebirth")
-            local n = g and g.Value or 0
-            if n >= 1 and n <= 5 then base = base * (1 - n * 0.1) end
-            return math.floor(base)
-        end
-        while S.fastReb == id do
-            local need = required()
-            unequipAll() equipByName("Swift Samurai")
-            while S.fastReb == id and LP.leaderstats.Strength.Value < need do
-                for _ = 1, 10 do fire("rep") end
-                task.wait()
+            if not alive() then break end
+            frStatus("Swapping to Speedy Sally...")
+            if #p.sallies > 0 then frSetLoadout(p.sallies, alive) end
+            local need = frRequirement(LP.leaderstats.Rebirths.Value)   -- the game's real number, Sallys on
+            if LP.leaderstats.Strength.Value >= need then
+                frStatus("Rebirthing...")
+                frTryRebirth(alive)
+                break
             end
-            if S.fastReb == id then
-                unequipAll() equipByName("Tribal Overlord")
-                local old = LP.leaderstats.Rebirths.Value
-                repeat send(rEvents.rebirthRemote, false, "rebirthRequest") task.wait(0.1)
-                until LP.leaderstats.Rebirths.Value > old or S.fastReb ~= id
-            end
-            task.wait()
+            target = need   -- estimate was low (slots / Golden Rebirth differ): farm up to the real number
         end
-    end)
+        task.wait(0.1)
+    end
+    frStatus("Stopped.")
+end
+
+Farm:AddSwitch("Fast Rebirths (farm pets -> Speedy Sally)", function(on)
+    S.fastReb = on and {} or nil
+    if not on then return end
+    task.spawn(frRun, S.fastReb)
 end)
+FR.label = Farm:AddLabel("Fast Rebirth: idle")
+Farm:AddTextBox("Farm pet nickname (blank = highest strength)", function(t)
+    FR.farmNick = tostring(t or ""):gsub("^%s+", ""):gsub("%s+$", "")
+end, {["clear"] = false})
+Farm:AddTextBox("Pet slots (blank = auto)", function(t)
+    local n = tonumber(t)
+    FR.slotOverride = (n and n >= 1) and math.floor(n) or nil
+end, {["clear"] = false})
+Farm:AddTextBox("Max Speedy Sally to use (blank = all that fit)", function(t)
+    local n = tonumber(t)
+    FR.sallyCap = (n and n >= 1) and math.min(math.floor(n), SALLY_GAME_CAP) or nil
+end, {["clear"] = false})
+Farm:AddTextBox("Reps per second while farming (max 10)", function(t)
+    local n = tonumber(t)
+    if n and n > 0 then FR.repsPerSec = math.min(n, 10) end
+end, {["clear"] = false})
+Farm:AddButton("Show Fast Rebirth plan", function()
+    local ok, p = pcall(frPlan)
+    if not ok then frStatus("Plan failed: " .. tostring(p)) return end
+    local names = {}
+    for i = 1, math.min(#p.farm, 6) do
+        table.insert(names, ("%s[%s]"):format(frNick(p.farm[i]), fmt(frStrength(p.farm[i]))))
+    end
+    frStatus(("Need %s -> %s with %d Speedy Sally (own %d, %d slots). Farm pets (%s): %s"):format(
+        fmt(p.full), fmt(p.target), #p.sallies, p.owned, p.slots,
+        p.auto and "highest strength" or "nickname", #names > 0 and table.concat(names, ", ") or "none found"))
+end)
+end
 Farm:AddButton("Equip 8x Swift Samurai", function()
     local f = LP:FindFirstChild("petsFolder")
     if not f then return end
