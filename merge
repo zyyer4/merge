@@ -205,6 +205,7 @@ local Inv = window:AddTab("Inventory")
 local Tele = window:AddTab("Teleport")
 local StatsT = window:AddTab("Stats")
 local Calc = window:AddTab("Calculator")
+local Rebirth = window:AddTab("Rebirth")
 local RebirthCalc = window:AddTab("Rebirth Calculator")
 local Music = window:AddTab("Music")
 
@@ -658,14 +659,14 @@ Farm:AddSwitch("Start Machine", function(on)
     loopSwitch("machine", 0, function() fire("rep") end)(on)
 end)
 
-Farm:AddLabel("Rebirths").TextSize = 22
+Rebirth:AddLabel("Rebirths").TextSize = 22
 local targetRebirths = 100
-Farm:AddTextBox("Rebirth Target", function(t)
+Rebirth:AddTextBox("Rebirth Target", function(t)
     local v = tonumber(t)
     if v and v > 0 then targetRebirths = v notify("Target Updated", tostring(v) .. " rebirths") else notify("Invalid", "Enter a number > 0") end
 end)
 local targetSw, infiniteSw
-targetSw = Farm:AddSwitch("Auto Rebirth (to target)", function(on)
+targetSw = Rebirth:AddSwitch("Auto Rebirth (to target)", function(on)
     if on and S.rebInf then infiniteSw:Set(false) end
     loopSwitch("rebTarget", 0.1, function()
         if LP.leaderstats.Rebirths.Value >= targetRebirths then
@@ -677,7 +678,7 @@ targetSw = Farm:AddSwitch("Auto Rebirth (to target)", function(on)
         send(rEvents.rebirthRemote, false, "rebirthRequest")
     end)(on)
 end)
-infiniteSw = Farm:AddSwitch("Auto Rebirth (infinite)", function(on)
+infiniteSw = Rebirth:AddSwitch("Auto Rebirth (infinite)", function(on)
     if on and S.rebTarget then targetSw:Set(false) end
     loopSwitch("rebInf", 0.1, function() send(rEvents.rebirthRemote, false, "rebirthRequest") end)(on)
 end)
@@ -985,28 +986,28 @@ local function frRun(id)
     frStatus("Stopped.")
 end
 
-Farm:AddSwitch("Fast Rebirths (farm pets -> Speedy Sally)", function(on)
+Rebirth:AddSwitch("Fast Rebirths (farm pets -> Speedy Sally)", function(on)
     S.fastReb = on and {} or nil
     if not on then return end
     task.spawn(frRun, S.fastReb)
 end)
-FR.label = Farm:AddLabel("Fast Rebirth: idle")
-Farm:AddTextBox("Farm pet nickname (blank = highest strength)", function(t)
+FR.label = Rebirth:AddLabel("Fast Rebirth: idle")
+Rebirth:AddTextBox("Farm pet nickname (blank = highest strength)", function(t)
     FR.farmNick = tostring(t or ""):gsub("^%s+", ""):gsub("%s+$", "")
 end, {["clear"] = false})
-Farm:AddTextBox("Pet slots (blank = auto)", function(t)
+Rebirth:AddTextBox("Pet slots (blank = auto)", function(t)
     local n = tonumber(t)
     FR.slotOverride = (n and n >= 1) and math.floor(n) or nil
 end, {["clear"] = false})
-Farm:AddTextBox("Max Speedy Sally to use (blank = all that fit)", function(t)
+Rebirth:AddTextBox("Max Speedy Sally to use (blank = all that fit)", function(t)
     local n = tonumber(t)
     FR.sallyCap = (n and n >= 1) and math.min(math.floor(n), SALLY_GAME_CAP) or nil
 end, {["clear"] = false})
-Farm:AddTextBox("Reps per second while farming (max 10)", function(t)
+Rebirth:AddTextBox("Reps per second while farming (max 10)", function(t)
     local n = tonumber(t)
     if n and n > 0 then FR.repsPerSec = math.min(n, 10) end
 end, {["clear"] = false})
-Farm:AddButton("Show Fast Rebirth plan", function()
+Rebirth:AddButton("Show Fast Rebirth plan", function()
     local ok, p = pcall(frPlan)
     if not ok then frStatus("Plan failed: " .. tostring(p)) return end
     local names = {}
@@ -1035,7 +1036,7 @@ Farm:AddButton("Equip 8x Swift Samurai", function()
         end
     end
 end)
-Farm:AddButton("Anti Rebirth (block rebirth requests)", function()
+Rebirth:AddButton("Anti Rebirth (block rebirth requests)", function()
     pcall(function()
         local old
         old = hookmetamethod(game, "__namecall", function(self, ...)
