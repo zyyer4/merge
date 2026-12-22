@@ -200,7 +200,6 @@ local Main = window:AddTab("Main")
 local Farm = window:AddTab("Farming")
 local Kill = window:AddTab("Killing")
 local MW = window:AddTab("Warrior Killer")
-local Pets = window:AddTab("Pets")
 local Inv = window:AddTab("Inventory")
 local Tele = window:AddTab("Teleport")
 local StatsT = window:AddTab("Stats")
@@ -1354,7 +1353,7 @@ end)
 ----------------------------------------------------------------------
 -- PETS / CRYSTALS
 ----------------------------------------------------------------------
-Pets:AddLabel("Pets").TextSize = 22
+Inv:AddLabel("Pets").TextSize = 22
 local petList = {
     "Blue Birdie", "Orange Hedgehog", "Red Kitty", "Blue Bunny", "Silver Dog",
     "Dark Vampy", "Dark Golem", "Green Butterfly", "Yellow Butterfly",
@@ -1372,7 +1371,7 @@ local auraList = {
     "Muscle King", "Entropic Blast", "Eternal Megastrike",
 }
 local selPet, selAura, selUlt = petList[1], auraList[1], nil
-local pd = Pets:AddDropdown("Select Pet", function(t) selPet = t end)
+local pd = Inv:AddDropdown("Select Pet", function(t) selPet = t end)
 for _, n in ipairs(petList) do pd:Add(n) end
 local function buyer(getName)
     return function()
@@ -1380,15 +1379,15 @@ local function buyer(getName)
         if item then send(RS.cPetShopRemote, false, item) end
     end
 end
-Pets:AddSwitch("Auto Buy Pet", loopSwitch("buyPet", 0.1, buyer(function() return selPet end)))
-Pets:AddLabel("Auras").TextSize = 22
-local ad = Pets:AddDropdown("Select Aura", function(t) selAura = t end)
+Inv:AddSwitch("Auto Buy Pet", loopSwitch("buyPet", 0.1, buyer(function() return selPet end)))
+Inv:AddLabel("Auras").TextSize = 22
+local ad = Inv:AddDropdown("Select Aura", function(t) selAura = t end)
 for _, n in ipairs(auraList) do ad:Add(n) end
-Pets:AddSwitch("Auto Buy Aura", loopSwitch("buyAura", 0.1, buyer(function() return selAura end)))
-Pets:AddLabel("Ultimates").TextSize = 22
-local ud = Pets:AddDropdown("Select Ultimate", function(t) selUlt = t end)
+Inv:AddSwitch("Auto Buy Aura", loopSwitch("buyAura", 0.1, buyer(function() return selAura end)))
+Inv:AddLabel("Ultimates").TextSize = 22
+local ud = Inv:AddDropdown("Select Ultimate", function(t) selUlt = t end)
 for _, n in ipairs({"+1 Daily Spin", "+1 Pet Slot", "+10 Item Capacity", "+5% Rep Speed", "Demon Damage", "Galaxy Gains", "Golden Rebirth", "Jungle Swift", "Muscle Mind", "x2 Chest Rewards", "x2 Quest Rewards"}) do ud:Add(n) end
-Pets:AddSwitch("Auto Upgrade Ultimate", loopSwitch("buyUlt", 1, function()
+Inv:AddSwitch("Auto Upgrade Ultimate", loopSwitch("buyUlt", 1, function()
     if selUlt then send(rEvents.ultimatesRemote, false, "upgradeUltimate", selUlt) end
 end))
 
