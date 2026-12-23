@@ -2118,7 +2118,7 @@ end)
 -- This sends the same request (through the rate limiter) when you're in the game's own reach.
 ----------------------------------------------------------------------
 ;(function()   -- own function: the main script is at Lua's 200-local limit
-local Winter = window:AddTab("Winter")
+local Winter = MW   -- same tab: a 14th tab gets cut off (the tab bar cannot scroll)
 local W = {candy = false, gifts = false, autoTP = false, got = 0}
 local skip = setmetatable({}, {__mode = "k"})   -- pickup -> don't retry before this time
 -- places where the game spawns pickups (read from the place file), used to load far areas
