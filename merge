@@ -2138,6 +2138,19 @@ local SPOTS = {
     Vector3.new(7653, 27, 6068), Vector3.new(8291, 27, 5784), Vector3.new(8107, 27, 6326),
 }
 
+-- opens the game's own Candy Shop window from anywhere (same signal its shop circle ends up using)
+Winter:AddButton("Open Candy Shop", function()
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    local gui = pg and pg:FindFirstChild("gameGui")
+    local menu = gui and gui:FindFirstChild("candyShopMenu")
+    local open = gui and gui:FindFirstChild("WinterOpen")
+    if not (menu and open) then
+        notify("Candy Shop", "Shop window not found (is the Christmas event still on?)")
+        return
+    end
+    open:Fire(menu)
+end)
+
 Winter:AddLabel("Candy & Presents").TextSize = 22
 local status = Winter:AddLabel("Status: off")
 local function say(t) pcall(function() status.Text = t end) end
