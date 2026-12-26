@@ -244,6 +244,20 @@ Main:AddTextBox("Size", function(value)
         send(rEvents.changeSpeedSizeRemote, false, "changeSize", size)
     end)
 end)
+-- opens / closes the game's Fortune Wheel window, using the same event its side button ends up using
+Main:AddButton("Open Fortune Wheel (roulette)", function()
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    local gui = pg and pg:FindFirstChild("gameGui")
+    local event = gui and gui:FindFirstChild("guiEffectsEvent")
+    local wheel = pg and pg:FindFirstChild("fortuneWheelMenuGui")
+    local menu = wheel and wheel:FindFirstChild("fortuneMenu")
+    if not (event and menu) then
+        notify("Fortune Wheel", "Wheel window not found")
+        return
+    end
+    event:Fire("resetMenus", menu)
+end)
+
 -- keeps putting your size back (after dying, rebirthing, or the game resetting it)
 Main:AddSwitch("Auto Set Size", loopSwitch("autosize", 2, function()
     if S.userSize then send(rEvents.changeSpeedSizeRemote, false, "changeSize", S.userSize) end
