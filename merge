@@ -2150,13 +2150,13 @@ local function inReach(pos)   -- same test as the game's WinterRules.reach
     local up = d.Y - h.HipHeight - r.Size.Y * 0.5
     return math.abs(up) <= 16 and math.sqrt(d.X * d.X + d.Z * d.Z) <= 13 + math.clamp(r.Size.X * 0.35, 0, 14)
 end
-local function nearest()
+local function nearest(filter, anyDistance)
     local folder, r = workspace:FindFirstChild("WinterPickups"), hrp()
     if not (folder and r) then return end
     local best, bestPart, bestDist
     for _, m in ipairs(folder:GetChildren()) do
-        local part = wanted(m) and partOf(m)
-        if part and (skip[m] or 0) < os.clock() and (W.autoTP or inReach(part.Position)) then
+        local part = (filter or wanted)(m) and partOf(m)
+        if part and (skip[m] or 0) < os.clock() and (anyDistance or W.autoTP or inReach(part.Position)) then
             local dist = (part.Position - r.Position).Magnitude
             if not bestDist or dist < bestDist then best, bestPart, bestDist = m, part, dist end
         end
@@ -2164,13 +2164,13 @@ local function nearest()
     return best, bestPart
 end
 
-local function grab(id, m, part)
+local function grab(alive, m, part, canTP, stay)
     local remote = rEvents:FindFirstChild("WinterRequest")
     if not remote then say("Status: WinterRequest remote not found") task.wait(2) return end
     local isGift = m.Name == "Gift"
     local moved = false
     if not inReach(part.Position) then
-        if not W.autoTP then return end
+        if not canTP then return end
         S.pickupBusy = true
         tp(CFrame.new(part.Position + Vector3.new(0, 3, 0)))
         local r = hrp()
@@ -2182,7 +2182,7 @@ local function grab(id, m, part)
         return m.Parent == nil or (isGift and m:GetAttribute("OpeningAt") ~= nil)
     end
     for _ = 1, 3 do
-        if S.winter ~= id or taken() then break end
+        if not alive() or taken() then break end
         if moved then tp(CFrame.new(part.Position + Vector3.new(0, 3, 0))) end
         send(remote, true, "gather", m)
         local t0 = os.clock()
@@ -2194,7 +2194,7 @@ local function grab(id, m, part)
         if isGift then
             skip[m] = os.clock() + 30
             local t0 = os.clock()
-            while moved and S.winter == id and os.clock() - t0 < 3 do task.wait(0.1) end   -- stay while it opens
+            while (moved or stay) and alive() and os.clock() - t0 < 3 do task.wait(0.1) end   -- stay while it opens
         end
     else
         skip[m] = os.clock() + 60   -- the server said no; leave it for a minute
@@ -2204,9 +2204,12 @@ end
 local function run(id)
     local spot = 0
     while S.winter == id do
-        local m, part = nearest()
-        if m then
-            grab(id, m, part)
+        local m, part
+        if not S.cycle then m, part = nearest() end
+        if S.cycle then
+            task.wait(0.5)   -- the Muscle King cycle is driving; don't fight it
+        elseif m then
+            grab(function() return S.winter == id end, m, part, W.autoTP)
             S.pickupBusy = nil
         elseif W.autoTP and not S.mwKiller then
             -- nothing loaded nearby: hop to the next pickup area (skipped while Warrior Killer runs)
@@ -2252,6 +2255,101 @@ Winter:AddSwitch("Auto collect candy", function(on) W.candy = on refresh() end)
 Winter:AddSwitch("Auto open presents", function(on) W.gifts = on refresh() end)
 Winter:AddSwitch("Auto TP to candy / presents", function(on) W.autoTP = on end)
 Winter:AddLabel("Auto TP off: only grabs what you walk up to.")
+
+----------------------------------------------------------------------
+-- FARM / PRESENTS / MUSCLE KING
+-- Opens presents until the present x2 Strength timer reaches the target, travels to Muscle King
+-- (same travel as "Auto Teleport to Muscle King"), stays, and goes out again when the timer is low.
+-- The game keeps that timer on your player: attribute "Present2x_Strength" = time it ends.
+----------------------------------------------------------------------
+local C = {target = 20, refill = 1}   -- minutes
+
+local function boostLeft()
+    local ends = tonumber(LP:GetAttribute("Present2x_Strength")) or 0
+    return math.max(0, ends - os.time())
+end
+local function clock(sec) return ("%d:%02d"):format(math.floor(sec / 60), math.floor(sec % 60)) end
+local function isClosedPresent(m) return m.Name == "Gift" and not m:GetAttribute("OpeningAt") end
+
+Winter:AddLabel("Farm / Presents / Muscle King").TextSize = 22
+local cycleStatus = Winter:AddLabel("Cycle: off")
+local function cycleSay(t) pcall(function() cycleStatus.Text = "Cycle: " .. t end) end
+
+local function runCycle(id)
+    local function alive() return S.cycle == id end
+    local collecting = boostLeft() < C.target * 60
+    local spot = 0
+    while alive() do
+        local left = boostLeft()
+        if collecting and left >= C.target * 60 then
+            collecting = false
+        elseif not collecting and left < math.min(C.refill, C.target) * 60 then
+            collecting = true
+        end
+
+        if S.mwKiller or S.king then
+            S.pickupBusy = nil
+            cycleSay("paused, turn off " .. (S.mwKiller and "Million Warrior Killer" or "Auto Teleport to Muscle King"))
+            task.wait(0.5)
+        elseif collecting then
+            local m, part = nearest(isClosedPresent, true)
+            if m then
+                cycleSay(("opening a present, x2 Strength %s / %d:00"):format(clock(left), C.target))
+                S.pickupBusy = true
+                grab(alive, m, part, true, true)
+                S.pickupBusy = nil
+            else
+                spot = spot % #SPOTS + 1
+                cycleSay(("looking for presents (area %d/%d), x2 Strength %s / %d:00"):format(spot, #SPOTS, clock(left), C.target))
+                tp(CFrame.new(SPOTS[spot] + Vector3.new(0, 4, 0)))
+                local t0 = os.clock()
+                while alive() and os.clock() - t0 < 1.5 do
+                    local r = hrp()
+                    if r then r.AssemblyLinearVelocity = Vector3.zero end
+                    task.wait(0.1)
+                end
+            end
+            task.wait(0.1)
+        else
+            cycleSay(("at Muscle King, x2 Strength %s left"):format(clock(left)))
+            local r = hrp()
+            if r then
+                if not inKingGym() then
+                    enterKing()
+                elseif (r.Position - kingPos.Position).Magnitude > 5 then
+                    r.CFrame = kingPos
+                end
+            end
+            task.wait(0.1)
+        end
+    end
+end
+
+Winter:AddSwitch("Farm / Presents / Muscle King", function(on)
+    if not on then
+        S.cycle, S.pickupBusy = nil, nil
+        cycleSay("off")
+        return
+    end
+    local id = {}
+    S.cycle = id
+    task.spawn(function()
+        local ok, err = pcall(runCycle, id)
+        S.pickupBusy = nil
+        if not ok then
+            if S.cycle == id then S.cycle = nil end
+            cycleSay("error: " .. tostring(err))
+        end
+    end)
+end)
+Winter:AddTextBox("Collect until x2 Strength reaches (minutes, default 20)", function(t)
+    local n = tonumber(t)
+    if n and n > 0 then C.target = math.floor(n) end
+end, {["clear"] = false})
+Winter:AddTextBox("Go out again below (minutes, default 1)", function(t)
+    local n = tonumber(t)
+    if n and n >= 0 then C.refill = n end
+end, {["clear"] = false})
 end)()
 
 ----------------------------------------------------------------------
