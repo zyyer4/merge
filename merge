@@ -280,6 +280,29 @@ Main:AddButton("Spin Fortune Wheel (1 spin)", function()
     end)
 end)
 
+-- Roulette and Joker windows. This only shows / hides the window on your screen; the game
+-- itself keeps both features locked until they open on the server.
+for _, w in ipairs({
+    {"Open / Close Roulette", "rouletteMenuGui", "rouletteMenu"},
+    {"Open / Close Jokers", "jokerMenuGui", "jokerMenu"},
+}) do
+    Main:AddButton(w[1], function()
+        local pg = LP:FindFirstChildOfClass("PlayerGui")
+        local gui = pg and pg:FindFirstChild(w[2])
+        local menu = gui and gui:FindFirstChild(w[3])
+        if not menu then
+            notify(w[1], "Window not found")
+            return
+        end
+        local open = not (gui.Enabled and menu.Visible and menu.Position.Y.Scale > -0.5)
+        local tween = menu:FindFirstChild("tweenValue")
+        if tween and tween.Value then tween.Value:Cancel() end
+        gui.Enabled = true
+        menu.Position = UDim2.new(0.5, 0, open and 0.5 or -2, 0)
+        menu.Visible = open
+    end)
+end
+
 -- keeps putting your size back (after dying, rebirthing, or the game resetting it)
 Main:AddSwitch("Auto Set Size", loopSwitch("autosize", 2, function()
     if S.userSize then send(rEvents.changeSpeedSizeRemote, false, "changeSize", S.userSize) end
