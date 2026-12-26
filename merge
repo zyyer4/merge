@@ -2140,9 +2140,14 @@ local SPOTS = {
 
 -- Candy Shop trip: travel to Christmas Island, stand in the shop circle (the server checks that
 -- you're really there before it sells anything), then go back once you close the window.
-local function onIsland()
+local function mapName()
     local v = LP:FindFirstChild("currentMap")
-    return v ~= nil and v.Value == "Christmas Island"
+    return v and v.Value or "?"
+end
+local function onIsland()   -- the game's map value, or simply standing on the island
+    local r = hrp()
+    return mapName() == "Christmas Island"
+        or (r ~= nil and (r.Position - Vector3.new(8000, 24, 6000)).Magnitude < 700)
 end
 local function travelCircle(areaName, near)   -- one of the game's travel circles
     local folder = workspace:FindFirstChild("areaCircles")
@@ -2162,47 +2167,21 @@ local function waitFor(seconds, fn)
         task.wait(0.2)
     end
 end
--- Travel the way the game does it: step onto the circle so its "Travel to ...?" prompt opens,
--- then press YES on that prompt.
-local function pressButton(button)
-    if firesignal then
-        return (pcall(firesignal, button.Activated))
-    end
-    if getconnections then
-        local pressed = false
-        for _, c in ipairs(getconnections(button.Activated)) do
-            pressed = pcall(function() c:Fire() end) or pressed
-        end
-        return pressed
-    end
-    return false
-end
+-- Same remote the prompt's YES button calls: areaTravelRemote("travelToArea", circle). No prompt needed.
+local lastReply = "nothing sent"
 local function travel(circle, inner, arrived)
-    local pg = LP:FindFirstChildOfClass("PlayerGui")
-    local gui = pg and pg:FindFirstChild("gameGui")
-    local prompt = gui and gui:FindFirstChild("travelAreaMenu")
-    local yes, no = prompt and prompt:FindFirstChild("yesButton"), prompt and prompt:FindFirstChild("noButton")
-    if not (prompt and yes) then notify("Travel", "The travel prompt wasn't found") return end
-    local function up() return prompt.Visible and prompt.Position.Y.Scale < 1.4 end
-
-    if up() and no then pressButton(no) task.wait(0.8) end   -- an old prompt would be for another place
-    local above = inner.Position + Vector3.new(0, 3, 0)
-    local beside = math.max(inner.Size.Y, inner.Size.Z) / 2 + 6
-    tp(CFrame.new(above + Vector3.new(0, 0, beside)))        -- step off first so walking on counts
-    task.wait(0.4)
-    tp(CFrame.new(above))
-    if not waitFor(2, up) and firetouchinterest then
+    local remote = rEvents:FindFirstChild("areaTravelRemote")
+    if not remote then lastReply = "areaTravelRemote not found" return end
+    for _ = 1, 3 do
+        tp(CFrame.new(inner.Position + Vector3.new(0, 3, 0)))   -- stand on the circle
         local r = hrp()
-        if r then
-            pcall(firetouchinterest, r, inner, 0)
-            task.wait(0.1)
-            pcall(firetouchinterest, r, inner, 1)
-        end
+        if r then r.AssemblyLinearVelocity = Vector3.zero end
+        task.wait(1)                                            -- let the server see you there
+        local ok, reply = pcall(send, remote, true, "travelToArea", circle)
+        lastReply = (ok and "server replied " or "error ") .. tostring(reply)
+        local done = waitFor(5, arrived)
+        if done then return done end
     end
-    if not waitFor(3, up) then notify("Travel", "The travel prompt didn't open") return end
-    task.wait(0.5)
-    if not pressButton(yes) then notify("Travel", "Press YES on the prompt", 8) end
-    return waitFor(15, arrived)
 end
 
 local function shopTrip()
@@ -2226,7 +2205,8 @@ local function shopTrip()
         local circle, inner = waitFor(5, function() return travelCircle("Christmas Island") end)
         if not (circle and travel(circle, inner, onIsland)) then
             tp(origin)
-            notify("Candy Shop", "Couldn't get to Christmas Island (the portal may need 10 rebirths)")
+            notify("Candy Shop", circle and ("Travel failed: " .. lastReply .. ", map " .. mapName())
+                or "The Christmas Island portal circle wasn't found", 12)
             return
         end
     end
