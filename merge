@@ -2138,17 +2138,141 @@ local SPOTS = {
     Vector3.new(7653, 27, 6068), Vector3.new(8291, 27, 5784), Vector3.new(8107, 27, 6326),
 }
 
--- opens the game's own Candy Shop window from anywhere (same signal its shop circle ends up using)
-Winter:AddButton("Open Candy Shop", function()
+-- Candy Shop trip: travel to Christmas Island, stand in the shop circle (the server checks that
+-- you're really there before it sells anything), then go back once you close the window.
+local function onIsland()
+    local v = LP:FindFirstChild("currentMap")
+    return v ~= nil and v.Value == "Christmas Island"
+end
+local function travelCircle(areaName, near)   -- one of the game's travel circles
+    local folder = workspace:FindFirstChild("areaCircles")
+    if not folder then return end
+    for _, m in ipairs(folder:GetChildren()) do
+        local n, inner = m:FindFirstChild("areaName"), m:FindFirstChild("circleInner")
+        if n and n.Value == areaName and inner and (not near or (inner.Position - near).Magnitude < 800) then
+            return m, inner
+        end
+    end
+end
+local function waitFor(seconds, fn)
+    local t0 = os.clock()
+    while os.clock() - t0 < seconds do
+        local a, b = fn()
+        if a then return a, b end
+        task.wait(0.2)
+    end
+end
+-- Travel the way the game does it: step onto the circle so its "Travel to ...?" prompt opens,
+-- then press YES on that prompt.
+local function pressButton(button)
+    if firesignal then
+        return (pcall(firesignal, button.Activated))
+    end
+    if getconnections then
+        local pressed = false
+        for _, c in ipairs(getconnections(button.Activated)) do
+            pressed = pcall(function() c:Fire() end) or pressed
+        end
+        return pressed
+    end
+    return false
+end
+local function travel(circle, inner, arrived)
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    local gui = pg and pg:FindFirstChild("gameGui")
+    local prompt = gui and gui:FindFirstChild("travelAreaMenu")
+    local yes, no = prompt and prompt:FindFirstChild("yesButton"), prompt and prompt:FindFirstChild("noButton")
+    if not (prompt and yes) then notify("Travel", "The travel prompt wasn't found") return end
+    local function up() return prompt.Visible and prompt.Position.Y.Scale < 1.4 end
+
+    if up() and no then pressButton(no) task.wait(0.8) end   -- an old prompt would be for another place
+    local above = inner.Position + Vector3.new(0, 3, 0)
+    local beside = math.max(inner.Size.Y, inner.Size.Z) / 2 + 6
+    tp(CFrame.new(above + Vector3.new(0, 0, beside)))        -- step off first so walking on counts
+    task.wait(0.4)
+    tp(CFrame.new(above))
+    if not waitFor(2, up) and firetouchinterest then
+        local r = hrp()
+        if r then
+            pcall(firetouchinterest, r, inner, 0)
+            task.wait(0.1)
+            pcall(firetouchinterest, r, inner, 1)
+        end
+    end
+    if not waitFor(3, up) then notify("Travel", "The travel prompt didn't open") return end
+    task.wait(0.5)
+    if not pressButton(yes) then notify("Travel", "Press YES on the prompt", 8) end
+    return waitFor(15, arrived)
+end
+
+local function shopTrip()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
     local gui = pg and pg:FindFirstChild("gameGui")
     local menu = gui and gui:FindFirstChild("candyShopMenu")
     local open = gui and gui:FindFirstChild("WinterOpen")
-    if not (menu and open) then
+    local start = hrp()
+    if not (menu and open and start) then
         notify("Candy Shop", "Shop window not found (is the Christmas event still on?)")
         return
     end
-    open:Fire(menu)
+    local function shown()
+        local y = menu.Position.Y.Scale
+        return menu.Visible and y > -0.5 and y < 1.4
+    end
+    local origin, wasThere = start.CFrame, onIsland()
+
+    if not wasThere then
+        tp(CFrame.new(Vector3.new(439, 7, -647)))   -- the red portal at the Beach (loads it in)
+        local circle, inner = waitFor(5, function() return travelCircle("Christmas Island") end)
+        if not (circle and travel(circle, inner, onIsland)) then
+            tp(origin)
+            notify("Candy Shop", "Couldn't get to Christmas Island (the portal may need 10 rebirths)")
+            return
+        end
+    end
+
+    local shopCircle = waitFor(8, function()
+        local folder = workspace:FindFirstChild("areaCircles")
+        local m = folder and folder:FindFirstChild("CandyShop")
+        return m and m:FindFirstChild("circleInner")
+    end)
+    if shopCircle then
+        tp(CFrame.new(shopCircle.Position + Vector3.new(0, 3, 0)))
+        if not waitFor(4, shown) then open:Fire(menu) end   -- the circle normally opens it by itself
+        if waitFor(3, shown) then
+            notify("Candy Shop", "Close the shop window to go back")
+            while shown() and menu.Parent do task.wait(0.2) end
+        else
+            notify("Candy Shop", "The shop window didn't open")
+        end
+    else
+        notify("Candy Shop", "Couldn't find the shop on the island")
+    end
+
+    if not wasThere then
+        local back, inner = travelCircle("Beach", Vector3.new(8000, 24, 6000))   -- the island's return gate
+        if back then travel(back, inner, function() return not onIsland() end) end
+        tp(origin)
+        task.wait(1)
+        tp(origin)   -- again, in case the game moved you late
+    end
+end
+
+local shopBusy = false
+Winter:AddButton("Open Candy Shop (teleports there and back)", function()
+    if shopBusy then return end
+    local blocker = (S.mwKiller and "Million Warrior Killer") or (S.king and "Auto Teleport to Muscle King")
+        or (S.cycle and "Farm / Presents / Muscle King") or (S.winter and W.autoTP and "Auto TP to candy / presents")
+    if blocker then
+        notify("Candy Shop", "Turn off " .. blocker .. " first")
+        return
+    end
+    shopBusy = true
+    task.spawn(function()
+        local ok, err = pcall(shopTrip)
+        shopBusy = false
+        if not ok then notify("Candy Shop", "Error: " .. tostring(err), 6) end
+    end)
 end)
 
 Winter:AddLabel("Candy & Presents").TextSize = 22
