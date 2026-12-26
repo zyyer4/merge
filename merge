@@ -244,18 +244,40 @@ Main:AddTextBox("Size", function(value)
         send(rEvents.changeSpeedSizeRemote, false, "changeSize", size)
     end)
 end)
--- opens / closes the game's Fortune Wheel window, using the same event its side button ends up using
-Main:AddButton("Open Fortune Wheel (roulette)", function()
+-- Fortune Wheel: the window is shown directly (no remote opens a window), and spinning goes
+-- through the game's own remote, openFortuneWheelRemote, the same call its Spin button makes.
+Main:AddButton("Open / Close Fortune Wheel", function()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
-    local gui = pg and pg:FindFirstChild("gameGui")
-    local event = gui and gui:FindFirstChild("guiEffectsEvent")
     local wheel = pg and pg:FindFirstChild("fortuneWheelMenuGui")
     local menu = wheel and wheel:FindFirstChild("fortuneMenu")
-    if not (event and menu) then
+    if not menu then
         notify("Fortune Wheel", "Wheel window not found")
         return
     end
-    event:Fire("resetMenus", menu)
+    local open = not (wheel.Enabled and menu.Visible and menu.Position.Y.Scale > -0.5)
+    local tween = menu:FindFirstChild("tweenValue")
+    if tween and tween.Value then tween.Value:Cancel() end   -- stop a half-finished hide
+    wheel.Enabled = true
+    menu.Position = UDim2.new(0.5, 0, open and 0.45 or -2, 0)
+    menu.Visible = open
+end)
+Main:AddButton("Spin Fortune Wheel (1 spin)", function()
+    local remote = rEvents:FindFirstChild("openFortuneWheelRemote")
+    local configs = RS:FindFirstChild("Configs")
+    local chances = configs and configs:FindFirstChild("fortuneWheelChances")
+    local wheel = chances and chances:FindFirstChild("Fortune Wheel")
+    if not (remote and wheel) then
+        notify("Fortune Wheel", "Spin remote not found")
+        return
+    end
+    task.spawn(function()
+        local ok, reward = pcall(send, remote, true, "openFortuneWheel", wheel)
+        if ok and reward and reward.name then
+            notify("Fortune Wheel", "You got: " .. tostring(reward.name), 6)
+        else
+            notify("Fortune Wheel", ok and "No reward (no spins left?)" or ("Error: " .. tostring(reward)), 6)
+        end
+    end)
 end)
 
 -- keeps putting your size back (after dying, rebirthing, or the game resetting it)
