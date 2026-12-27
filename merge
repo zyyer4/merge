@@ -2008,6 +2008,7 @@ Music:AddButton("Clear Playlist", function() playlist = {} idx = 0 savePlaylist(
 ----------------------------------------------------------------------
 local mw = {
     island = "Battle Island",   -- "Battle Island" or "Christmas Island"
+    mode = "Glide",    -- "Glide" (new, speed-capped) or "Teleport" (old, instant jumps)
     speed = nil,       -- glide speed cap in studs/s; nil = 90% of your current WalkSpeed
     dwell = 20,        -- max seconds on one enemy before moving on
     height = 0,        -- vertical offset
@@ -2082,6 +2083,12 @@ end
 function mw.step(at, lookAt)
     local r = hrp()
     if not r or S.pickupBusy then return math.huge end   -- let the candy / present grab finish first
+    if mw.mode == "Teleport" then   -- old way: jump straight there
+        local face = Vector3.new(lookAt.X - at.X, 0, lookAt.Z - at.Z)
+        r.CFrame = face.Magnitude > 0.1 and CFrame.lookAt(at, at + face) or CFrame.new(at)
+        r.AssemblyLinearVelocity = Vector3.zero
+        return 0
+    end
     local now = os.clock()
     local dt = math.clamp(now - (mw.lastT or now), 0, 0.1)
     mw.lastT = now
@@ -2166,6 +2173,13 @@ mw.drop = MW:AddDropdown("Enemies to kill", function(sel)
     pcall(function() mw.status.Text = "Status: target = " .. mw.island end)
 end)
 for _, name in ipairs({"Battle Island", "Santa enemies (Christmas Island)"}) do mw.drop:Add(name) end
+mw.modeDrop = MW:AddDropdown("Movement", function(sel)
+    mw.mode = (sel == "Teleport (old way, instant, may kick)") and "Teleport" or "Glide"
+    mw.lastT = nil
+    pcall(function() mw.status.Text = "Status: movement = " .. mw.mode end)
+end)
+mw.modeDrop:Add("Glide (new way, speed-capped)")
+mw.modeDrop:Add("Teleport (old way, instant, may kick)")
 MW:AddTextBox("Glide speed cap, studs/s (blank = 90% of your walk speed)", function(t)
     local n = tonumber(t)
     mw.speed = (n and n > 0) and n or nil
@@ -2197,7 +2211,7 @@ MW:AddSwitch("Million Warrior Killer", function(on)
     -- no-clip while it glides, so it never snags on rocks / props
     S.mwNC = RunService.Stepped:Connect(function()
         local c = LP.Character
-        if c then
+        if c and mw.mode ~= "Teleport" then
             for _, p in ipairs(c:GetChildren()) do
                 if p:IsA("BasePart") then p.CanCollide = false end
             end
@@ -2257,7 +2271,7 @@ MW:AddSwitch("Million Warrior Killer", function(on)
                     else
                         local spawnAt = picked.spawn:FindFirstChild("spawnCFrame")
                         local loadStart = os.clock()
-                        while S.mwKiller == id and spawnAt and not mw.enemy(picked) and os.clock() - loadStart < 60 do
+                        while S.mwKiller == id and spawnAt and not mw.enemy(picked) and os.clock() - loadStart < (mw.mode == "Teleport" and 3 or 60) do
                             mw.curRoot = nil
                             local left = mw.go(spawnAt.Value.Position + Vector3.new(0, 3, 0), spawnAt.Value.Position)
                             mw.say(("heading to the next enemy (%d studs)"):format(left))
