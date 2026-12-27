@@ -206,7 +206,6 @@ local Inv = window:AddTab("Inventory")
 local Tele = window:AddTab("Teleport")
 local StatsT = window:AddTab("Stats")
 local Calc = window:AddTab("Calculator")
-local RebirthCalc = window:AddTab("Rebirth Calculator")
 local Music = window:AddTab("Music")
 
 Main:Show()
@@ -1793,6 +1792,7 @@ end)
 ----------------------------------------------------------------------
 -- CALCULATOR
 ----------------------------------------------------------------------
+do -- keep calculator locals scoped (the hub is close to Luau's local-variable limit)
 local function packCalc(title, inputTitle, factor)
     local folder = Calc:AddFolder(title)
     local base = 0
@@ -1809,8 +1809,57 @@ packCalc("Pack Damage Calculator", "Base strength", 0.10)
 packCalc("Pack Durability Calculator", "Base durability", 1.5)
 
 ----------------------------------------------------------------------
--- REBIRTH GLITCH CALCULATOR (standalone math; no game data accessed)
+-- REBIRTH REQUIREMENT CALCULATOR (formula copied from the Fast Rebirth section)
 ----------------------------------------------------------------------
+local RebirthCalc = Calc:AddFolder("Rebirth Requirement Calculator")
+RebirthCalc:AddLabel("Assumption: base cost = 10,000 + 5,000 x current rebirths; each Sally / Golden Rebirth level discounts 10% (minimum cost 10%).")
+local liveStats = LP:FindFirstChild("leaderstats")
+local currentRebirths = math.max(0, math.floor(tonumber(liveStats and liveStats:FindFirstChild("Rebirths") and liveStats.Rebirths.Value) or 0))
+local targetRebirths = currentRebirths + 1
+local liveStrength = (liveStats and liveStats:FindFirstChild("Strength")) or LP:FindFirstChild("Strength")
+local currentStrength = math.max(0, tonumber(liveStrength and liveStrength.Value) or 0)
+local speedySallyCount, goldenRebirthLevel = 0, 0
+RebirthCalc:AddTextBox("Current rebirths", function(t)
+    local n = tonumber(t)
+    if n and n >= 0 then currentRebirths = math.floor(n) end
+end, {["clear"] = false})
+RebirthCalc:AddTextBox("Target rebirths", function(t)
+    local n = tonumber(t)
+    if n and n >= 0 then targetRebirths = math.floor(n) end
+end, {["clear"] = false})
+RebirthCalc:AddTextBox("Current strength (e.g. 2.5Qa, 500T)", function(t)
+    currentStrength = math.max(0, parseAmount(t))
+end, {["clear"] = false})
+RebirthCalc:AddTextBox("Equipped Speedy Sally count (0-9)", function(t)
+    local n = tonumber(t)
+    if n and n >= 0 then speedySallyCount = math.clamp(math.floor(n), 0, 9) end
+end, {["clear"] = false})
+RebirthCalc:AddTextBox("Golden Rebirth level", function(t)
+    local n = tonumber(t)
+    if n and n >= 0 then goldenRebirthLevel = math.floor(n) end
+end, {["clear"] = false})
+local rebirthCalcResult = RebirthCalc:AddLabel("Enter your values and press Calculate.")
+RebirthCalc:AddButton("Calculate Rebirths", function()
+    if targetRebirths <= currentRebirths then
+        rebirthCalcResult.Text = "Target rebirths must be greater than current rebirths."
+        return
+    end
+    local steps = targetRebirths - currentRebirths
+    local discount = math.max(1 - (math.min(speedySallyCount, 9) + goldenRebirthLevel) * 0.10, 0.10)
+    local nextBase = 10000 + currentRebirths * 5000
+    local nextNeed = math.ceil(nextBase * discount)
+    local totalBase = steps * nextBase + 5000 * steps * (steps - 1) / 2
+    local totalNeed = math.ceil(totalBase * discount)
+    local extra = math.max(0, totalNeed - currentStrength)
+    rebirthCalcResult.Text = string.format(
+        "Next rebirth: %s strength\nTotal for %s -> %s: %s strength\nAdditional strength needed after your current strength: %s\nDiscount multiplier: %.0f%%",
+        fmt(nextNeed), commas(currentRebirths), commas(targetRebirths), fmt(totalNeed), fmt(extra), discount * 100)
+end)
+
+----------------------------------------------------------------------
+-- REBIRTH GLITCH CALCULATOR (inside the Calculator tab; standalone math)
+----------------------------------------------------------------------
+local RebirthGlitch = Calc:AddFolder("Rebirth Glitch Calculator")
 local RB_ROCKS = {
     {"Industrial", 40500}, {"Ancient Jungle", 16250}, {"Muscle King", 12500},
     {"Legends", 2500}, {"Inferno", 1125}, {"Mystic", 750}, {"Frozen", 375},
@@ -1819,9 +1868,10 @@ local RB_ROCKS = {
 local RB_RARITIES = {
     {"Basic pet", 250, 250, 1}, {"Uncommon pet", 500, 500, 2},
     {"Rare pet", 750, 750, 3}, {"Epic pet", 1000, 1000, 4},
-    {"Unique pet", 1250, 1250, 5}, {"Unique aura", 3000, 1500, 5},
+    {"Unique pet", 1250, 1250, 5}, {"Mythic pet", 1500, 1500, 6},
+    {"Unique aura", 3000, 1500, 5},
 }
-local RB_MAX_LEVEL = 20
+local rbMaxLevel = 20
 local rbRebirths, rbLevel, rbXP = 18980, 1, 0
 local rbRockIndex, rbRarityIndex = 3, 5
 
@@ -1834,7 +1884,7 @@ local function rbCum(a, d, level)
     return a * (level - 1) + d * ((level - 1) * (level - 2) // 2)
 end
 local function rbToState(a, d, total)
-    for level = 1, RB_MAX_LEVEL - 1 do
+    for level = 1, rbMaxLevel - 1 do
         if total < rbCum(a, d, level + 1) then
             return level, total - rbCum(a, d, level)
         end
@@ -1844,14 +1894,19 @@ local function rbSetText(label, text)
     pcall(function() label.Text = text end)
 end
 
-RebirthCalc:AddLabel("REBIRTH GLITCH CALCULATOR").TextSize = 22
-RebirthCalc:AddLabel("Math-only calculator: enter rebirths, level, and XP. It does not read or change game data.")
-local rbInput = RebirthCalc:AddFolder("Start State")
+RebirthGlitch:AddLabel("REBIRTH GLITCH CALCULATOR").TextSize = 22
+RebirthGlitch:AddLabel("Math-only calculator: enter rebirths, level, and XP. It does not read or change game data.")
+local rbCapDrop = RebirthGlitch:AddDropdown("Maximum pet / aura level", function(selection)
+    rbMaxLevel = (selection == "30 levels") and 30 or 20
+end)
+rbCapDrop:Add("20 levels")
+rbCapDrop:Add("30 levels")
+local rbInput = RebirthGlitch:AddFolder("Start State")
 local rbRebirthInput = rbInput:AddTextBox("Rebirths", function(t)
     local n = tonumber(t)
     if n then rbRebirths = n end
 end, {["clear"] = false})
-local rbLevelInput = rbInput:AddTextBox("Start level (1-19)", function(t)
+local rbLevelInput = rbInput:AddTextBox("Start level (1 to one below the selected cap)", function(t)
     local n = tonumber(t)
     if n then rbLevel = n end
 end, {["clear"] = false})
@@ -1860,7 +1915,7 @@ local rbXPInput = rbInput:AddTextBox("XP in that level", function(t)
     if n then rbXP = n end
 end, {["clear"] = false})
 
-local rbChoices = RebirthCalc:AddFolder("Rock and Rarity")
+local rbChoices = RebirthGlitch:AddFolder("Rock and Rarity")
 local rbRockDrop = rbChoices:AddDropdown("Rock", function(selection)
     for i, entry in ipairs(RB_ROCKS) do
         if entry[1] == selection then rbRockIndex = i break end
@@ -1874,18 +1929,18 @@ local rbRarityDrop = rbChoices:AddDropdown("Rarity", function(selection)
 end)
 for _, entry in ipairs(RB_RARITIES) do rbRarityDrop:Add(entry[1]) end
 
-local rbXPResult = RebirthCalc:AddLabel("XP per rep: -")
-local rbVerdict = RebirthCalc:AddLabel("Enter values and press Calculate.")
-local rbResults = RebirthCalc:AddLabel("Results will appear here.")
-RebirthCalc:AddButton("Calculate Rebirth Glitch", function()
+local rbXPResult = RebirthGlitch:AddLabel("XP per rep: -")
+local rbVerdict = RebirthGlitch:AddLabel("Enter values and press Calculate.")
+local rbResults = RebirthGlitch:AddLabel("Results will appear here.")
+RebirthGlitch:AddButton("Calculate Rebirth Glitch", function()
     local rock = RB_ROCKS[rbRockIndex][2]
     local rarity = RB_RARITIES[rbRarityIndex]
     local a, d, per = rarity[2], rarity[3], rarity[4]
     local reb, level, xp = rbRebirths, rbLevel, rbXP
-    if reb < 0 or reb % 1 ~= 0 or level < 1 or level > 19 or level % 1 ~= 0
-        or xp < 0 or xp >= a + d * (level - 1) then
+    if reb < 0 or reb % 1 ~= 0 or level < 1 or level >= rbMaxLevel or level % 1 ~= 0
+        or xp < 0 or xp % 1 ~= 0 or xp >= a + d * (level - 1) then
         rbSetText(rbXPResult, "XP per rep: -")
-        rbSetText(rbVerdict, "Check numbers: whole-number rebirths, level 1-19, and XP below the level cost.")
+        rbSetText(rbVerdict, "Check numbers: whole-number rebirths, a valid start level below the selected cap, and XP below the level cost.")
         rbSetText(rbResults, "")
         return
     end
@@ -1903,7 +1958,7 @@ RebirthCalc:AddButton("Calculate Rebirth Glitch", function()
     local earnedXP = milli // 1000
     local startTotal = rbCum(a, d, level) + xp
     local hitLevel
-    for target = level + 1, RB_MAX_LEVEL do
+    for target = level + 1, rbMaxLevel do
         if startTotal + earnedXP == rbCum(a, d, target) then hitLevel = target end
     end
     rbSetText(rbVerdict, hitLevel
@@ -1913,24 +1968,34 @@ RebirthCalc:AddButton("Calculate Rebirth Glitch", function()
             level, rbComma(xp)))
 
     local lines = {"START STATES THAT WORK"}
-    local found = false
-    for target = 2, RB_MAX_LEVEL do
+    local found, bestSetup = false, nil
+    for target = 2, rbMaxLevel do
         local total = rbCum(a, d, target) - earnedXP
         if total >= 0 then
             local startLevel, startXP = rbToState(a, d, total)
             if startLevel then
                 found = true
+                local jump = target - startLevel
+                if not bestSetup or jump > bestSetup.jump then
+                    bestSetup = {level = startLevel, xp = startXP, target = target, jump = jump}
+                end
                 table.insert(lines, string.format("Lvl %d + %s XP -> Lvl %d (+%d)",
-                    startLevel, rbComma(startXP), target, (target - startLevel) * per))
+                    startLevel, rbComma(startXP), target, jump * per))
             end
         end
     end
-    if not found then table.insert(lines, "None at these rebirths.") end
+    if bestSetup then
+        table.insert(lines, 2, string.format("BEST START: Level %d + %s XP -> Level %d (+%d stats per punch)",
+            bestSetup.level, rbComma(bestSetup.xp), bestSetup.target, bestSetup.jump * per))
+    else
+        table.insert(lines, "None at these rebirths.")
+    end
+    table.insert(lines, ("Maximum possible at this cap: +%d stats per punch"):format((rbMaxLevel - 1) * per))
 
     table.insert(lines, "")
     table.insert(lines, "REBIRTHS THAT WORK FROM YOUR START")
     local any = false
-    for target = level + 1, RB_MAX_LEVEL do
+    for target = level + 1, rbMaxLevel do
         local neededXP = rbCum(a, d, target) - startTotal
         if (neededXP * 1000) % rock == 0 then
             local neededRebirths = (neededXP * 1000) // rock - 20
@@ -1943,8 +2008,25 @@ RebirthCalc:AddButton("Calculate Rebirth Glitch", function()
         end
     end
     if not any then table.insert(lines, "None on this rock from this start state.") end
+
+    table.insert(lines, "")
+    table.insert(lines, "REBIRTHS THAT WORK WITH A FRESH LEVEL 1 PET")
+    local freshAny = false
+    for target = 2, rbMaxLevel do
+        local freshXP = rbCum(a, d, target)
+        if (freshXP * 1000) % rock == 0 then
+            local freshRebirths = (freshXP * 1000) // rock - 20
+            if freshRebirths >= 0 then
+                freshAny = true
+                table.insert(lines, string.format("Lvl %d: %s rebirths (+%d)",
+                    target, rbComma(freshRebirths), (target - 1) * per))
+            end
+        end
+    end
+    if not freshAny then table.insert(lines, "None on this rock for a fresh level 1 pet.") end
     rbSetText(rbResults, table.concat(lines, "\n"))
 end)
+end -- calculator scope
 
 ----------------------------------------------------------------------
 -- MUSIC
@@ -2307,8 +2389,62 @@ end)
 ----------------------------------------------------------------------
 ;(function()   -- own function: the main script is at Lua's 200-local limit
 local Winter = MW   -- same tab: a 14th tab gets cut off (the tab bar cannot scroll)
-local W = {candy = false, gifts = false, autoTP = false, got = 0}
+local W = {candy = false, gifts = false, autoTP = false, got = 0, mode = "Glide", speed = nil, lastMoveT = nil}
 local skip = setmetatable({}, {__mode = "k"})   -- pickup -> don't retry before this time
+
+Winter:AddLabel("Pickup Movement").TextSize = 22
+local pickupMoveDrop = Winter:AddDropdown("Auto TP movement", function(selection)
+    W.mode = (selection == "Teleport (instant)") and "Teleport" or "Glide"
+    W.lastMoveT = nil
+end)
+pickupMoveDrop:Add("Glide (speed-capped)")
+pickupMoveDrop:Add("Teleport (instant)")
+Winter:AddTextBox("Glide speed cap, studs/s (blank = 90% of WalkSpeed)", function(t)
+    local n = tonumber(t)
+    W.speed = (n and n > 0) and n or nil
+end, {["clear"] = false})
+
+local function winterMoveCap()
+    local h = hum()
+    return math.max(W.speed or ((h and h.WalkSpeed or 16) * 0.9), 4)
+end
+
+-- Move to a pickup / search location without an instant jump when Glide is selected.
+local function winterMoveTo(position, alive)
+    if W.mode == "Teleport" then
+        tp(CFrame.new(position))
+        return alive()
+    end
+    local last = os.clock()
+    while alive() do
+        local root = hrp()
+        if not root then return false end
+        local now = os.clock()
+        local dt = math.clamp(now - last, 0, 0.1)
+        last = now
+        local delta = position - root.Position
+        local distance = delta.Magnitude
+        if distance <= 1 then
+            root.CFrame = CFrame.new(position)
+            root.AssemblyLinearVelocity = Vector3.zero
+            return true
+        end
+        local amount = math.min(distance, winterMoveCap() * dt)
+        if amount > 0 then
+            local nextPosition = root.Position + delta.Unit * amount
+            local facing = Vector3.new(position.X - nextPosition.X, 0, position.Z - nextPosition.Z)
+            if facing.Magnitude > 0.1 then
+                root.CFrame = CFrame.lookAt(nextPosition, nextPosition + facing)
+            else
+                root.CFrame = CFrame.new(nextPosition)
+            end
+            root.AssemblyLinearVelocity = Vector3.zero
+        end
+        RunService.Heartbeat:Wait()
+    end
+    return false
+end
+
 -- places where the game spawns pickups (read from the place file), used to load far areas
 local SPOTS = {
     Vector3.new(-97, 4, 208), Vector3.new(-100, 4, -359), Vector3.new(18, 4, 1906), Vector3.new(2489, 3, 1198),
@@ -2350,11 +2486,14 @@ local function waitFor(seconds, fn)
 end
 -- Same remote the prompt's YES button calls: areaTravelRemote("travelToArea", circle). No prompt needed.
 local lastReply = "nothing sent"
+local shopBusy = false
 local function travel(circle, inner, arrived)
     local remote = rEvents:FindFirstChild("areaTravelRemote")
     if not remote then lastReply = "areaTravelRemote not found" return end
     for _ = 1, 3 do
-        tp(CFrame.new(inner.Position + Vector3.new(0, 3, 0)))   -- stand on the circle
+        if not winterMoveTo(inner.Position + Vector3.new(0, 3, 0), function() return shopBusy end) then
+            return
+        end -- stand on the circle using the selected movement mode
         local r = hrp()
         if r then r.AssemblyLinearVelocity = Vector3.zero end
         task.wait(1)                                            -- let the server see you there
@@ -2382,10 +2521,10 @@ local function shopTrip()
     local origin, wasThere = start.CFrame, onIsland()
 
     if not wasThere then
-        tp(CFrame.new(Vector3.new(439, 7, -647)))   -- the red portal at the Beach (loads it in)
+        winterMoveTo(Vector3.new(439, 7, -647), function() return shopBusy end)   -- red Beach portal
         local circle, inner = waitFor(5, function() return travelCircle("Christmas Island") end)
         if not (circle and travel(circle, inner, onIsland)) then
-            tp(origin)
+            winterMoveTo(origin.Position, function() return shopBusy end)
             notify("Candy Shop", circle and ("Travel failed: " .. lastReply .. ", map " .. mapName())
                 or "The Christmas Island portal circle wasn't found", 12)
             return
@@ -2398,7 +2537,7 @@ local function shopTrip()
         return m and m:FindFirstChild("circleInner")
     end)
     if shopCircle then
-        tp(CFrame.new(shopCircle.Position + Vector3.new(0, 3, 0)))
+        winterMoveTo(shopCircle.Position + Vector3.new(0, 3, 0), function() return shopBusy end)
         if not waitFor(4, shown) then open:Fire(menu) end   -- the circle normally opens it by itself
         if waitFor(3, shown) then
             notify("Candy Shop", "Close the shop window to go back")
@@ -2413,13 +2552,12 @@ local function shopTrip()
     if not wasThere then
         local back, inner = travelCircle("Beach", Vector3.new(8000, 24, 6000))   -- the island's return gate
         if back then travel(back, inner, function() return not onIsland() end) end
-        tp(origin)
+        winterMoveTo(origin.Position, function() return shopBusy end)
         task.wait(1)
-        tp(origin)   -- again, in case the game moved you late
+        winterMoveTo(origin.Position, function() return shopBusy end)   -- again, in case the game moved you late
     end
 end
 
-local shopBusy = false
 Winter:AddButton("Open Candy Shop (teleports there and back)", function()
     if shopBusy then return end
     local blocker = (S.mwKiller and "Million Warrior Killer") or (S.king and "Auto Teleport to Muscle King")
@@ -2477,9 +2615,12 @@ local function grab(alive, m, part, canTP, stay)
     if not inReach(part.Position) then
         if not canTP then return end
         S.pickupBusy = true
-        tp(CFrame.new(part.Position + Vector3.new(0, 3, 0)))
-        local r = hrp()
-        if r then r.AssemblyLinearVelocity = Vector3.zero end
+        local canContinue = function()
+            return alive() and (stay == true or W.autoTP)
+        end
+        if not winterMoveTo(part.Position + Vector3.new(0, 3, 0), canContinue) then
+            return
+        end
         moved = true
         task.wait(0.35)   -- let the server see where you are
     end
@@ -2488,7 +2629,6 @@ local function grab(alive, m, part, canTP, stay)
     end
     for _ = 1, 3 do
         if not alive() or taken() then break end
-        if moved then tp(CFrame.new(part.Position + Vector3.new(0, 3, 0))) end
         send(remote, true, "gather", m)
         local t0 = os.clock()
         while os.clock() - t0 < 0.6 and not taken() do task.wait(0.05) end
@@ -2521,9 +2661,11 @@ local function run(id)
             spot = spot % #SPOTS + 1
             say(("Status: checking area %d/%d (%d collected)"):format(spot, #SPOTS, W.got))
             S.pickupBusy = true
-            tp(CFrame.new(SPOTS[spot] + Vector3.new(0, 4, 0)))
+            winterMoveTo(SPOTS[spot] + Vector3.new(0, 4, 0), function()
+                return S.winter == id and W.autoTP
+            end)
             local t0 = os.clock()
-            while S.winter == id and os.clock() - t0 < 1.5 do
+            while S.winter == id and W.autoTP and os.clock() - t0 < 1.5 do
                 local r = hrp()
                 if r then r.AssemblyLinearVelocity = Vector3.zero end
                 task.wait(0.1)
@@ -2559,7 +2701,7 @@ end
 Winter:AddSwitch("Auto collect candy", function(on) W.candy = on refresh() end)
 Winter:AddSwitch("Auto open presents", function(on) W.gifts = on refresh() end)
 Winter:AddSwitch("Auto TP to candy / presents", function(on) W.autoTP = on end)
-Winter:AddLabel("Auto TP off: only grabs what you walk up to.")
+Winter:AddLabel("Glide / Teleport applies to candy and present pickup movement. Auto TP off: only grabs what you walk up to.")
 
 ----------------------------------------------------------------------
 -- FARM / PRESENTS / MUSCLE KING
@@ -2606,7 +2748,9 @@ local function runCycle(id)
             else
                 spot = spot % #SPOTS + 1
                 cycleSay(("looking for presents (area %d/%d), x2 Strength %s / %d:00"):format(spot, #SPOTS, clock(left), C.target))
-                tp(CFrame.new(SPOTS[spot] + Vector3.new(0, 4, 0)))
+                S.pickupBusy = true
+                winterMoveTo(SPOTS[spot] + Vector3.new(0, 4, 0), alive)
+                S.pickupBusy = nil
                 local t0 = os.clock()
                 while alive() and os.clock() - t0 < 1.5 do
                     local r = hrp()
