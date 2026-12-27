@@ -2007,7 +2007,8 @@ Music:AddButton("Clear Playlist", function() playlist = {} idx = 0 savePlaylist(
 -- Falls back to the recorded coordinates if the enemy folders can't be found.
 ----------------------------------------------------------------------
 local mw = {
-    island = "Both",   -- "Both", "Battle Island" or "Christmas Island"
+    island = "Battle Island",   -- "Battle Island" or "Christmas Island"
+    speed = nil,       -- glide speed cap in studs/s; nil = 90% of your current WalkSpeed
     dwell = 20,        -- max seconds on one enemy before moving on
     height = 0,        -- vertical offset
     back = 2.5,        -- studs in front of the enemy
@@ -2029,7 +2030,7 @@ function mw.slots()
             local st = d:FindFirstChild("stats")
             local hp = st and st:FindFirstChild("Health")
             local island = d.Parent and d.Parent.Name
-            if hp and (mw.island == "Both" or island == mw.island) then
+            if hp and island == mw.island then
                 table.insert(out, {spawn = d, hp = hp, max = st:FindFirstChild("MaxHealth")})
             end
         end
@@ -2064,12 +2065,93 @@ function mw.punch(targetRoot)
     fire("punch", "rightHand") fire("punch", "leftHand")
 end
 
-function mw.go(pos, lookAt)
+----------------------------------------------------------------------
+-- MOVEMENT
+-- The server kicks for moving faster than a player can, so the killer never teleports from spot to
+-- spot. It glides at a capped speed (90% of your WalkSpeed unless you set one). The one big jump,
+-- to Battle Island / Christmas Island, uses the game's own travel circle (the same call as its YES button).
+----------------------------------------------------------------------
+mw.maps = {["Battle Island"] = Vector3.new(-5216, 65, 3807), ["Christmas Island"] = Vector3.new(8000, 24, 6000)}
+
+function mw.cap()
+    local h = hum()
+    return math.max(mw.speed or ((h and h.WalkSpeed or 16) * 0.9), 4)
+end
+
+-- one frame of movement toward `at` at the capped speed; returns the distance still to go
+function mw.step(at, lookAt)
     local r = hrp()
-    if not r or S.pickupBusy then return end   -- let the candy / present grab finish first
-    local at = pos + Vector3.new(0, mw.height, mw.back)
-    r.CFrame = CFrame.lookAt(at, Vector3.new(lookAt.X, at.Y, lookAt.Z))
+    if not r or S.pickupBusy then return math.huge end   -- let the candy / present grab finish first
+    local now = os.clock()
+    local dt = math.clamp(now - (mw.lastT or now), 0, 0.1)
+    mw.lastT = now
+    local d = at - r.Position
+    local dist = d.Magnitude
+    local step = math.min(dist, mw.cap() * dt)
+    local p = dist > 0.01 and (r.Position + d.Unit * step) or r.Position
+    local face = Vector3.new(lookAt.X - p.X, 0, lookAt.Z - p.Z)
+    if face.Magnitude > 0.1 then
+        r.CFrame = CFrame.lookAt(p, p + face)
+    else
+        r.CFrame = CFrame.new(p) * (r.CFrame - r.CFrame.Position)
+    end
     r.AssemblyLinearVelocity = Vector3.zero
+    return dist - step
+end
+
+-- glide to stand just in front of something at `pos`
+function mw.go(pos, lookAt)
+    return mw.step(pos + Vector3.new(0, mw.height, mw.back), lookAt)
+end
+
+function mw.say(t) pcall(function() mw.status.Text = "Status: " .. t end) end
+
+function mw.onMap(name)
+    local v = LP:FindFirstChild("currentMap")
+    if v and v.Value == name then return true end
+    local r, c = hrp(), mw.maps[name]
+    return r ~= nil and c ~= nil and (r.Position - c).Magnitude < 900
+end
+
+-- get to the island the enemies are on: glide to the nearest portal circle, then use the game's own travel
+function mw.travel(id)
+    local name = mw.island
+    if mw.onMap(name) then return true end
+    local remote = rEvents:FindFirstChild("areaTravelRemote")
+    local folder = workspace:FindFirstChild("areaCircles")
+    if not (remote and folder) then mw.say("travel remote / portals not found") return false end
+    for _ = 1, 3 do
+        local r = hrp()
+        if not r or S.mwKiller ~= id then return false end
+        local circle, inner, best
+        for _, m in ipairs(folder:GetChildren()) do
+            local n, i = m:FindFirstChild("areaName"), m:FindFirstChild("circleInner")
+            if n and n.Value == name and i and i:IsA("BasePart") then
+                local d = (i.Position - r.Position).Magnitude
+                if not best or d < best then circle, inner, best = m, i, d end
+            end
+        end
+        if not circle then mw.say("portal to " .. name .. " not found") return false end
+        local t0 = os.clock()
+        while S.mwKiller == id and os.clock() - t0 < 240 do
+            local left = mw.step(inner.Position + Vector3.new(0, 3, 0), inner.Position)
+            mw.say(("walking to the %s portal (%d studs)"):format(name, left))
+            if left < 1 then break end
+            RunService.Heartbeat:Wait()
+        end
+        if S.mwKiller ~= id then return false end
+        task.wait(1)   -- let the server see you standing on it
+        pcall(send, remote, true, "travelToArea", circle)
+        local t1 = os.clock()
+        while S.mwKiller == id and os.clock() - t1 < 8 and not mw.onMap(name) do task.wait(0.2) end
+        if mw.onMap(name) then
+            task.wait(1)
+            mw.lastT = nil
+            return true
+        end
+    end
+    mw.say("could not travel to " .. name)
+    return false
 end
 
 MW:AddLabel("Million Warrior Killer").TextSize = 22
@@ -2077,15 +2159,17 @@ mw.status = MW:AddLabel("Status: off")
 mw.drop = MW:AddDropdown("Enemies to kill", function(sel)
     if sel == "Santa enemies (Christmas Island)" then
         mw.island = "Christmas Island"
-    elseif sel == "Battle Island" then
-        mw.island = "Battle Island"
     else
-        mw.island = "Both"
+        mw.island = "Battle Island"
     end
     mw.curRoot = nil
     pcall(function() mw.status.Text = "Status: target = " .. mw.island end)
 end)
-for _, name in ipairs({"Both islands", "Battle Island", "Santa enemies (Christmas Island)"}) do mw.drop:Add(name) end
+for _, name in ipairs({"Battle Island", "Santa enemies (Christmas Island)"}) do mw.drop:Add(name) end
+MW:AddTextBox("Glide speed cap, studs/s (blank = 90% of your walk speed)", function(t)
+    local n = tonumber(t)
+    mw.speed = (n and n > 0) and n or nil
+end, {["clear"] = false})
 MW:AddTextBox("Max seconds per enemy (default 20)", function(t)
     local n = tonumber(t)
     if n and n > 0 then mw.dwell = n end
@@ -2100,14 +2184,25 @@ MW:AddTextBox("Height offset (default 0)", function(t)
 end, {["clear"] = false})
 
 MW:AddSwitch("Million Warrior Killer", function(on)
+    if S.mwNC then S.mwNC:Disconnect() S.mwNC = nil end
     if not on then
         S.mwKiller = nil
-        pcall(function() mw.status.Text = "Status: off" end)
+        mw.say("off")
         unequipTool("Punch")
         return
     end
     local id = {}
     S.mwKiller = id
+    mw.lastT = nil
+    -- no-clip while it glides, so it never snags on rocks / props
+    S.mwNC = RunService.Stepped:Connect(function()
+        local c = LP.Character
+        if c then
+            for _, p in ipairs(c:GetChildren()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+    end)
     task.spawn(function()   -- constant auto punch while enabled
         while S.mwKiller == id do
             pcall(mw.punch, mw.curRoot)
@@ -2115,62 +2210,75 @@ MW:AddSwitch("Million Warrior Killer", function(on)
         end
         mw.curRoot = nil
     end)
-    task.spawn(function()   -- teleport loop
+    task.spawn(function()   -- movement loop
         local idx = 0
         while S.mwKiller == id do
-            local slots = mw.slots()
-            if #slots == 0 and mw.island == "Christmas Island" then
-                pcall(function() mw.status.Text = "Status: Christmas Island enemies not found" end)
-                task.wait(1)
-            elseif #slots == 0 then
-                -- enemy folders not found: just visit the recorded coordinates 1 by 1
-                for i, pos in ipairs(mw.fallback) do
-                    if S.mwKiller ~= id then break end
-                    mw.curRoot = nil
-                    pcall(function() mw.status.Text = ("Status: spot %d/%d (recorded)"):format(i, #mw.fallback) end)
-                    local t0 = tick()
-                    while S.mwKiller == id and tick() - t0 < 3 do
-                        mw.go(pos + Vector3.new(0, 3, -mw.back), pos)
-                        task.wait()
-                    end
-                end
+            if not mw.travel(id) then
+                mw.curRoot = nil
+                task.wait(2)
             else
-                -- next alive enemy after the last one we did (round-robin = 1 by 1, on repeat)
-                local picked
-                for step = 1, #slots do
-                    local sl = slots[(idx + step - 1) % #slots + 1]
-                    local _, r = mw.enemy(sl)
-                    -- far islands aren't loaded until you're there, so a spawn point is enough
-                    if sl.hp.Value > 0 and (r or sl.spawn:FindFirstChild("spawnCFrame")) then
-                        picked = sl
-                        idx = (idx + step) % #slots
-                        break
-                    end
-                end
-                if not picked then
-                    mw.curRoot = nil
-                    pcall(function() mw.status.Text = "Status: all enemies dead, waiting for respawn..." end)
-                    task.wait(0.5)
-                else
-                    local spawnAt = picked.spawn:FindFirstChild("spawnCFrame")
-                    local loadStart = tick()
-                    while S.mwKiller == id and spawnAt and not mw.enemy(picked) and tick() - loadStart < 3 do
+                local slots = mw.slots()
+                if #slots == 0 and mw.island == "Christmas Island" then
+                    mw.say("Christmas Island enemies not found")
+                    task.wait(1)
+                elseif #slots == 0 then
+                    -- enemy folders not found: visit the recorded coordinates 1 by 1
+                    for i, pos in ipairs(mw.fallback) do
+                        if S.mwKiller ~= id then break end
                         mw.curRoot = nil
-                        mw.go(spawnAt.Value.Position + Vector3.new(0, 3, 0), spawnAt.Value.Position)
-                        task.wait(0.1)
+                        local t0, arrived = os.clock(), nil
+                        while S.mwKiller == id and os.clock() - t0 < 60 do
+                            local left = mw.step(pos + Vector3.new(0, 3, 0), pos)
+                            mw.say(("spot %d/%d (recorded), %d studs to go"):format(i, #mw.fallback, left))
+                            if left < 3 then
+                                arrived = arrived or os.clock()
+                                if os.clock() - arrived > 3 then break end
+                            end
+                            RunService.Heartbeat:Wait()
+                        end
                     end
-                    local t0 = tick()
-                    local slotIdx = idx == 0 and #slots or idx
-                    while S.mwKiller == id and tick() - t0 < mw.dwell do
-                        local m2, r2 = mw.enemy(picked)
-                        if not (m2 and r2) or picked.hp.Value <= 0 then break end   -- killed (or despawned)
-                        mw.curRoot = r2
-                        mw.go(r2.Position, r2.Position)
-                        pcall(function()
-                            mw.status.Text = ("Status: %d/%d  %s  (%s / %s HP)"):format(
-                                slotIdx, #slots, m2.Name, fmt(picked.hp.Value), picked.max and fmt(picked.max.Value) or "?")
-                        end)
-                        RunService.Heartbeat:Wait()
+                else
+                    -- next alive enemy after the last one we did (round-robin = 1 by 1, on repeat)
+                    local picked
+                    for step = 1, #slots do
+                        local sl = slots[(idx + step - 1) % #slots + 1]
+                        local _, r = mw.enemy(sl)
+                        -- far parts of the island aren't loaded until you're there, so a spawn point is enough
+                        if sl.hp.Value > 0 and (r or sl.spawn:FindFirstChild("spawnCFrame")) then
+                            picked = sl
+                            idx = (idx + step) % #slots
+                            break
+                        end
+                    end
+                    if not picked then
+                        mw.curRoot = nil
+                        mw.say("all enemies dead, waiting for respawn...")
+                        task.wait(0.5)
+                    else
+                        local spawnAt = picked.spawn:FindFirstChild("spawnCFrame")
+                        local loadStart = os.clock()
+                        while S.mwKiller == id and spawnAt and not mw.enemy(picked) and os.clock() - loadStart < 60 do
+                            mw.curRoot = nil
+                            local left = mw.go(spawnAt.Value.Position + Vector3.new(0, 3, 0), spawnAt.Value.Position)
+                            mw.say(("heading to the next enemy (%d studs)"):format(left))
+                            RunService.Heartbeat:Wait()
+                        end
+                        -- the dwell timer only starts once we've actually arrived
+                        local slotIdx = idx == 0 and #slots or idx
+                        local started, arrivedAt = os.clock(), nil
+                        while S.mwKiller == id do
+                            local m2, r2 = mw.enemy(picked)
+                            if not (m2 and r2) or picked.hp.Value <= 0 then break end   -- killed (or despawned)
+                            mw.curRoot = r2
+                            local left = mw.go(r2.Position, r2.Position)
+                            if not arrivedAt and left < 6 then arrivedAt = os.clock() end
+                            if arrivedAt and os.clock() - arrivedAt > mw.dwell then break end
+                            if not arrivedAt and os.clock() - started > 90 then break end   -- unreachable, move on
+                            mw.say(("%d/%d  %s  (%s / %s HP)%s"):format(
+                                slotIdx, #slots, m2.Name, fmt(picked.hp.Value), picked.max and fmt(picked.max.Value) or "?",
+                                arrivedAt and "" or ("  walking, " .. math.floor(left) .. " studs")))
+                            RunService.Heartbeat:Wait()
+                        end
                     end
                 end
             end
