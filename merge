@@ -1,3 +1,12 @@
+--[[
+    UNIFIED HUB | Muscle Legends | Elerium v2
+    One script, one feature set. Duplicates from Mystery/Genesis/Rafael/DAN hubs were collapsed;
+    features that only one hub had were kept.
+    Left out on purpose: the DAN key gate, the Rafael whitelist, and the remote loadstrings of
+    unknown code (SadOz8 "Crack*" scripts, "Disable Eggs", GhostX), plus the 150-part "freeze water"
+    spam (Walk on Water replaces it).
+]]
+
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
@@ -28,12 +37,23 @@ local window = library:AddWindow("Unified Hub | Hello " .. (LP.DisplayName ~= ""
     can_resize = true,
 })
 
-local S = {}
+----------------------------------------------------------------------
+-- helpers
+----------------------------------------------------------------------
+local S = {}          -- loop tokens / state
 
 local function notify(title, text, dur)
     pcall(function() StarterGui:SetCore("SendNotification", {Title = title, Text = text, Duration = dur or 3}) end)
 end
 
+----------------------------------------------------------------------
+-- REMOTE RATE LIMITER
+-- Every remote call in this script goes through here. The server's anti-cheat kicks for
+-- "Remote request flooding", so nothing may go out faster than a normal player could send it.
+-- Minimum seconds between two calls of the same remote/action (matched to the game's own client
+-- cooldowns: rep floor 0.1s, punch attackTime 0.35s), plus one overall cap across all remotes.
+-- Raise a number to go slower. Don't lower them unless you want the kick back.
+----------------------------------------------------------------------
 local PACE = {
     rep = 0.1, punch = 0.3, slam = 0.5, stomp = 0.5,
     proteinEgg = 0.25,
@@ -42,8 +62,8 @@ local PACE = {
     areaTravelRemote = 1, cPetShopRemote = 0.25, ultimatesRemote = 0.5, giftRemote = 0.25,
     WinterRequest = 0.5,
 }
-local DEFAULT_GAP = 0.25
-local GLOBAL_PER_SEC = 18
+local DEFAULT_GAP = 0.25      -- any other action (eating items, etc.)
+local GLOBAL_PER_SEC = 18     -- max remote calls per second, all remotes together
 
 local lastSent, recent, rHead, rTail = {}, {}, 1, 0
 local function reserve(key)
@@ -56,14 +76,14 @@ local function reserve(key)
     recent[rTail] = now
     return true
 end
-local function waitSlot(key)
+local function waitSlot(key)   -- for calls that must not be skipped (pet swaps, gifts)
     for _ = 1, 400 do
         if reserve(key) then return true end
         task.wait(0.03)
     end
     return false
 end
-
+-- send(remote, mustSend, ...): too-early calls are dropped, or (mustSend) wait their turn
 local function send(remote, mustSend, ...)
     if not remote then return end
     if mustSend then
@@ -81,7 +101,7 @@ local function fire(...)
     if not ev then return end
     local key = tostring((...))
     if key == "punch" then
-
+        -- one swing per slot, alternating hands like the real Punch tool
         if not reserve("punch") then return end
         punchRight = not punchRight
         pcall(ev.FireServer, ev, "punch", punchRight and "rightHand" or "leftHand")
@@ -94,6 +114,7 @@ local function hrp() local c = LP.Character return c and c:FindFirstChild("Human
 local function hum() local c = LP.Character return c and c:FindFirstChildOfClass("Humanoid") end
 local function tp(cf) local r = hrp() if r then r.CFrame = cf end end
 
+-- callback factory: runs fn every `delay` seconds while the switch is on (one loop at a time)
 local function loopSwitch(key, delay, fn, onChange)
     return function(on)
         if on then
@@ -134,6 +155,7 @@ local function parseAmount(text)
     return n * (mult[suf:lower()] or 1)
 end
 
+-- player dropdowns that stay in sync with the server
 local playerDrops = {}
 local function pText(p) return p.DisplayName .. " | " .. p.Name end
 local function getP(text)
@@ -141,7 +163,7 @@ local function getP(text)
     return n and Players:FindFirstChild(n)
 end
 local function refill(e)
-
+    -- the Elerium dropdown has no :Clear(); each :Add() returns an object with :Remove()
     for _, o in ipairs(e.items) do pcall(function() o:Remove() end) end
     e.items = {}
     for _, p in ipairs(Players:GetPlayers()) do
@@ -171,6 +193,9 @@ local function setupAntiAFK()
 end
 setupAntiAFK()
 
+----------------------------------------------------------------------
+-- tabs
+----------------------------------------------------------------------
 local Info = window:AddTab("Info")
 local Main = window:AddTab("Main")
 local Rebirth = window:AddTab("Rebirth")
@@ -186,100 +211,9 @@ local Music = window:AddTab("Music")
 
 Main:Show()
 
-;(function()
-    local keepOn = {["Show Pets"] = true, ["Show Other Pets"] = true, ["Teleport to targets while killing"] = true}
-    local switches = {}
-    for _, tab in ipairs({Info, Main, Rebirth, Farm, Kill, MW, Inv, Tele, StatsT, Calc, RebirthCalc, Music}) do
-        local add = tab.AddSwitch
-        tab.AddSwitch = function(self, name, callback)
-            local entry = {on = false, callback = callback}
-            local sw, extra = add(self, name, function(on)
-                entry.on = on
-                if callback then return callback(on) end
-            end)
-            entry.sw = sw
-            if not (keepOn[name] or name:find("^Select: ")) then table.insert(switches, entry) end
-            return sw, extra
-        end
-    end
-
-    local function hubGuis()
-        local roots, found = {}, {}
-        pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
-        pcall(function() if gethui then table.insert(roots, gethui()) end end)
-        pcall(function() table.insert(roots, LP:FindFirstChildOfClass("PlayerGui")) end)
-        for _, root in ipairs(roots) do
-            for _, g in ipairs(root:GetChildren()) do
-                if g:IsA("ScreenGui") then
-                    for _, d in ipairs(g:GetDescendants()) do
-                        if (d:IsA("TextLabel") or d:IsA("TextButton")) and tostring(d.Text):find("Unified Hub", 1, true) then
-                            table.insert(found, g)
-                            break
-                        end
-                    end
-                end
-            end
-        end
-        return found, roots
-    end
-
-    local hidden, cached = false, nil
-    local function toggleHub()
-        if not (cached and cached[1] and cached[1].Parent) then cached = hubGuis() end
-        hidden = not hidden
-        for _, g in ipairs(cached) do g.Enabled = not hidden end
-    end
-
-    local function stopAll()
-        for _, entry in ipairs(switches) do
-            if entry.on then
-                pcall(function() entry.sw:Set(false) end)
-                if entry.on then
-                    entry.on = false
-                    pcall(entry.callback, false)
-                end
-            end
-        end
-        for k, v in pairs(S) do
-            if k ~= "keywords" and k ~= "toggleConn" and k ~= "toggleGui" then
-                if typeof(v) == "RBXScriptConnection" then
-                    pcall(function() v:Disconnect() end)
-                    S[k] = nil
-                elseif type(v) == "table" or v == true then
-                    S[k] = nil
-                end
-            end
-        end
-        notify("Unified Hub", "Everything stopped")
-    end
-
-    Info:AddButton("Stop All", stopAll)
-    Info:AddButton("Hide Hub (RightControl or the Hub button brings it back)", toggleHub)
-
-    S.toggleConn = UIS.InputBegan:Connect(function(input)
-        if input.KeyCode == Enum.KeyCode.RightControl then toggleHub() end
-    end)
-    pcall(function()
-        local _, roots = hubGuis()
-        local gui = Instance.new("ScreenGui")
-        gui.Name = "HubToggle"
-        gui.ResetOnSpawn = false
-        local button = Instance.new("TextButton")
-        button.Size = UDim2.new(0, 56, 0, 30)
-        button.Position = UDim2.new(0, 8, 0.5, -15)
-        button.BackgroundColor3 = Color3.fromRGB(110, 70, 230)
-        button.TextColor3 = Color3.new(1, 1, 1)
-        button.Text = "Hub"
-        button.Active = true
-        button.Draggable = true
-        button.Parent = gui
-        button.MouseButton1Click:Connect(toggleHub)
-        gui.Parent = (gethui and gethui()) or roots[#roots]
-        S.toggleGui = gui
-    end)
-end)()
-
 Info:AddLabel("UNIFIED HUB  -  Muscle Legends").TextSize = 22
+Info:AddLabel("Built from Mystery / Genesis / Rafael / DAN hubs, duplicates removed.")
+Info:AddLabel("Anti-AFK is always on.")
 Info:AddButton("Infinite Yield", function()
     loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))()
 end)
@@ -288,8 +222,12 @@ Info:AddButton("Rejoin Server", function()
     if not ok then TeleportService:Teleport(game.PlaceId, LP) end
 end)
 
+----------------------------------------------------------------------
+-- MAIN
+----------------------------------------------------------------------
 Main:AddLabel("Character").TextSize = 22
 
+-- Speed / Size: Empire's settings (apply when you submit the box)
 Main:AddTextBox("Speed", function(value)
     local speed = tonumber(value)
     if not speed then return end
@@ -301,12 +239,13 @@ Main:AddTextBox("Size", function(value)
     local size = tonumber(value)
     if not size then return end
     _G.AutoSize = true
-    S.userSize = size
+    S.userSize = size   -- remembered for Auto Set Size
     pcall(function()
         send(rEvents.changeSpeedSizeRemote, false, "changeSize", size)
     end)
 end)
-
+-- Fortune Wheel: the window is shown directly (no remote opens a window), and spinning goes
+-- through the game's own remote, openFortuneWheelRemote, the same call its Spin button makes.
 Main:AddButton("Open / Close Fortune Wheel", function()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
     local wheel = pg and pg:FindFirstChild("fortuneWheelMenuGui")
@@ -317,12 +256,32 @@ Main:AddButton("Open / Close Fortune Wheel", function()
     end
     local open = not (wheel.Enabled and menu.Visible and menu.Position.Y.Scale > -0.5)
     local tween = menu:FindFirstChild("tweenValue")
-    if tween and tween.Value then tween.Value:Cancel() end
+    if tween and tween.Value then tween.Value:Cancel() end   -- stop a half-finished hide
     wheel.Enabled = true
     menu.Position = UDim2.new(0.5, 0, open and 0.45 or -2, 0)
     menu.Visible = open
 end)
+Main:AddButton("Spin Fortune Wheel (1 spin)", function()
+    local remote = rEvents:FindFirstChild("openFortuneWheelRemote")
+    local configs = RS:FindFirstChild("Configs")
+    local chances = configs and configs:FindFirstChild("fortuneWheelChances")
+    local wheel = chances and chances:FindFirstChild("Fortune Wheel")
+    if not (remote and wheel) then
+        notify("Fortune Wheel", "Spin remote not found")
+        return
+    end
+    task.spawn(function()
+        local ok, reward = pcall(send, remote, true, "openFortuneWheel", wheel)
+        if ok and reward and reward.name then
+            notify("Fortune Wheel", "You got: " .. tostring(reward.name), 6)
+        else
+            notify("Fortune Wheel", ok and "No reward (no spins left?)" or ("Error: " .. tostring(reward)), 6)
+        end
+    end)
+end)
 
+-- Roulette and Joker windows. This only shows / hides the window on your screen; the game
+-- itself keeps both features locked until they open on the server.
 for _, w in ipairs({
     {"Open / Close Roulette", "rouletteMenuGui", "rouletteMenu"},
     {"Open / Close Jokers", "jokerMenuGui", "jokerMenu"},
@@ -344,6 +303,7 @@ for _, w in ipairs({
     end)
 end
 
+-- keeps putting your size back (after dying, rebirthing, or the game resetting it)
 Main:AddSwitch("Auto Set Size", loopSwitch("autosize", 2, function()
     if S.userSize then send(rEvents.changeSpeedSizeRemote, false, "changeSize", S.userSize) end
 end, function(on)
@@ -409,7 +369,7 @@ Main:AddSwitch("Lock Position", function(on)
         local cf = r.CFrame
         S.lockConn = RunService.Heartbeat:Connect(function()
             local rr = hrp()
-            if rr and not S.shopping then rr.CFrame = cf rr.AssemblyLinearVelocity = Vector3.zero end
+            if rr then rr.CFrame = cf rr.AssemblyLinearVelocity = Vector3.zero end
         end)
     end
 end)
@@ -419,6 +379,7 @@ Main:AddSwitch("Show Other Pets", function(on) local v = LP:FindFirstChild("show
 
 Main:AddLabel("World").TextSize = 22
 
+-- walk on water (parts built once, toggled)
 local waterParts, waterBuilt = {}, false
 local function buildWater()
     if waterBuilt then return end
@@ -477,10 +438,10 @@ end)
 Main:AddSwitch("Remove Ad Portals", function(on)
     if S.portalConn then S.portalConn:Disconnect() S.portalConn = nil end
     if on then
-        for _, d in ipairs(workspace:GetDescendants()) do
+        for _, d in ipairs(game:GetDescendants()) do
             if d.Name == "RobloxForwardPortals" then d:Destroy() end
         end
-        S.portalConn = workspace.DescendantAdded:Connect(function(d)
+        S.portalConn = game.DescendantAdded:Connect(function(d)
             if d.Name == "RobloxForwardPortals" then d:Destroy() end
         end)
     end
@@ -511,6 +472,9 @@ Main:AddSwitch("Black Screen (disable 3D rendering)", function(on)
     pcall(function() RunService:Set3dRenderingEnabled(not on) end)
 end)
 
+----------------------------------------------------------------------
+-- FARMING
+----------------------------------------------------------------------
 local function equipTool(name)
     local c, bp = LP.Character, LP:FindFirstChild("Backpack")
     if not c or c:FindFirstChild(name) then return c and c:FindFirstChild(name) end
@@ -577,6 +541,7 @@ Farm:AddSwitch("Fast Tools (no cooldown)", function(on)
     end
 end)
 
+-- Fast rep burst farm (Rafael)
 local repsPerCycle = 160
 Farm:AddTextBox("Reps per cycle (Fast Rep Farm)", function(t) local v = tonumber(t) if v and v > 0 then repsPerCycle = math.floor(v) end end)
 Farm:AddSwitch("Fast Rep Farm (burst)", loopSwitch("fastRep", 0.01, function()
@@ -610,10 +575,11 @@ Farm:AddSwitch("Auto Eat Egg (timed)", function(on)
 end)
 
 Farm:AddLabel("Rocks").TextSize = 22
-
-local rockEntries = {}
-local rockItems = {}
-local selectedRockModel = nil
+-- Rocks are read live from workspace.machinesFolder (Model with a "Rock" part + "neededDurability"),
+-- so new/changed rocks and durability requirements are picked up automatically.
+local rockEntries = {}      -- {label, model, need}
+local rockItems = {}        -- dropdown items, so the list can be rebuilt
+local selectedRockModel = nil   -- nil = best rock you can afford (auto)
 local AUTO_LABEL = "Best affordable (auto)"
 
 local function rockPart(m)
@@ -668,6 +634,7 @@ end)
 fillRockDrop()
 Farm:AddButton("Refresh Rock List", function() scanRocks() fillRockDrop() notify("Rocks", #rockEntries .. " rocks found") end)
 
+-- the rock to hit right now: the selected one, or the hardest one your Durability allows
 local function targetRock()
     local dur = LP:FindFirstChild("Durability") and LP.Durability.Value or 0
     if selectedRockModel then
@@ -696,6 +663,7 @@ local function myHands()
     return out
 end
 
+-- hits the rock from anywhere on the map (touch is faked, no need to be near it)
 local function hitRock()
     local rock = targetRock()
     if not rock then return end
@@ -782,9 +750,10 @@ infiniteSw = Rebirth:AddSwitch("Auto Rebirth (infinite)", function(on)
 end)
 
 local kingPos = CFrame.new(-8665.4, 17.21, -5792.9)
-local kingPortal = Vector3.new(-123, 18, -710)
+local kingPortal = Vector3.new(-123, 18, -710)   -- fallback: the "Travel to Muscle King?" circle
 local kingCooldown = 0
 
+-- the game's own travel circle for Muscle King (workspace.areaCircles.<model> with areaName = "Muscle King")
 local function findKingCircle()
     local folder = workspace:FindFirstChild("areaCircles")
     if not folder then return nil end
@@ -799,22 +768,23 @@ local function inKingGym()
     return r and (r.Position - kingPos.Position).Magnitude < 400
 end
 
+-- same thing the YES button does: InvokeServer("travelToArea", circle). No GUI clicking.
 local function enterKing()
     if tick() < kingCooldown then return end
-    kingCooldown = tick() + 6
+    kingCooldown = tick() + 6          -- never retry faster than this
     local r = hrp()
     if not r then return end
     local circle = findKingCircle()
     if not circle or not rEvents:FindFirstChild("areaTravelRemote") then
-        tp(kingPos)
+        tp(kingPos)                    -- older version without the travel circle: plain teleport
         return
     end
-
+    -- stand on the circle first so any server-side proximity check passes
     local inner = circle:FindFirstChild("circleInner")
     tp(CFrame.new((inner and inner:IsA("BasePart") and inner.Position or kingPortal) + Vector3.new(0, 3, 0)))
     task.wait(0.4)
     pcall(function() send(rEvents.areaTravelRemote, true, "travelToArea", circle) end)
-
+    -- hands off the character while the game moves us
     local t1 = tick()
     while tick() - t1 < 8 and not inKingGym() do task.wait(0.2) end
     if inKingGym() then
@@ -825,7 +795,7 @@ end
 
 Farm:AddSwitch("Auto Teleport to Muscle King", loopSwitch("king", 0.1, function()
     local r = hrp()
-    if not r or S.shopping then return end
+    if not r then return end
     if not inKingGym() then
         enterKing()
     elseif (r.Position - kingPos.Position).Magnitude > 5 then
@@ -834,20 +804,28 @@ Farm:AddSwitch("Auto Teleport to Muscle King", loopSwitch("king", 0.1, function(
 end))
 
 do
-
+-- FAST REBIRTH (farm with your best pets, rebirth with Speedy Sally)
+--  1. equips your FARM pets: the ones with the nickname you type below, or (blank) your highest-strength pets
+--  2. farms strength until you have enough for the DISCOUNTED requirement
+--       every equipped Speedy Sally takes 10% off (+ Golden Rebirth), game floor is 90% off
+--       e.g. 5 Speedy Sally = -50%: a 94.9M rebirth only needs ~47.5M strength
+--  3. swaps to as many Speedy Sally as fit, checks the game's own number, rebirths
+--  4. swaps back to the farm pets and repeats
+-- Pet swaps and reps go through the rate limiter at the top of this script.
 local FR = {
-    farmNick = "",
-    slotOverride = nil,
-    sallyCap = nil,
-    repsPerSec = 10,
+    farmNick = "",        -- nickname of your farm pets (set it with the Rename button on the pet card)
+    slotOverride = nil,   -- total pet slots; nil = work it out from gamepasses / ultimates
+    sallyCap = nil,       -- max Speedy Sally to use; nil = as many as you own and have slots for
+    repsPerSec = 10,      -- the limiter allows 10/s max (PACE.rep)
 }
-local SALLY, SALLY_GAME_CAP = "Speedy Sally", 9
+local SALLY, SALLY_GAME_CAP = "Speedy Sally", 9   -- the game ignores more than 9
 
 local function frStatus(text)
     if FR.label then pcall(function() FR.label.Text = text end) end
 end
 
-local gameFunctions
+-- ---------------------------------------------------------------- game numbers
+local gameFunctions   -- cached: searching all of ReplicatedStorage every time was slow
 local function frGolden()
     local uf = LP:FindFirstChild("ultimatesFolder")
     local v = uf and uf:FindFirstChild("Golden Rebirth")
@@ -856,7 +834,7 @@ local function frGolden()
 end
 
 local function frRequirement(rebirths)
-
+    -- 1) the game's own function = exactly what the rebirth button checks (uses the pets equipped RIGHT NOW)
     if not (gameFunctions and gameFunctions.Parent) then
         gameFunctions = RS:FindFirstChild("globalFunctions")
         if not gameFunctions then
@@ -872,7 +850,7 @@ local function frRequirement(rebirths)
             if ok2 and type(need) == "number" then return need end
         end
     end
-
+    -- 2) same formula by hand
     local n, seen = 0, {}
     local ep = LP:FindFirstChild("equippedPets")
     local character = LP.Character
@@ -881,7 +859,8 @@ local function frRequirement(rebirths)
             local model = slot:IsA("ObjectValue") and slot.Value
             local petReference = slot:FindFirstChild("petReference")
             local pet = petReference and petReference:IsA("ObjectValue") and petReference.Value
-
+            -- The game counts the equipped character model by name, but its unique
+            -- inventory pet is stored in slot.petReference.Value.
             if model and model:IsA("Model") and model.Parent == character
                 and model.Name == SALLY and pet and not seen[pet] then
                 seen[pet] = true
@@ -894,11 +873,13 @@ local function frRequirement(rebirths)
     return (10000 + rebirths * 5000) * f
 end
 
+-- discount multiplier for n equipped Speedy Sally (same maths as the game, incl. Golden Rebirth)
 local function frFactor(n)
     local gold = frGolden()
     return math.max(1 - (math.min(n, SALLY_GAME_CAP) * 10 + gold * 10) / 100, 0.1)
 end
 
+-- ---------------------------------------------------------------- pets
 local function frAllPets()
     local out = {}
     local pf = LP:FindFirstChild("petsFolder")
@@ -915,7 +896,8 @@ local function frEquipped()
     local ep = LP:FindFirstChild("equippedPets")
     if ep then
         for _, slot in ipairs(ep:GetChildren()) do
-
+            -- The game's own checkIfPetIsEquipped function identifies equipped pets
+            -- by slot.petReference.Value, not by slot.Value (the follower Model).
             local petReference = slot:FindFirstChild("petReference")
             local pet = petReference and petReference:IsA("ObjectValue") and petReference.Value
             if pet and pet.Parent and not set[pet] then
@@ -938,7 +920,7 @@ local function frStrength(p)
     return s and tonumber(s.Value) or 0
 end
 
-local function frUsable(p)
+local function frUsable(p)   -- some pets need a number of rebirths before they can be equipped
     local r = p:FindFirstChild("requiredRebirths")
     local required = r and tonumber(r.Value)
     local stats = LP:FindFirstChild("leaderstats")
@@ -947,7 +929,8 @@ local function frUsable(p)
 end
 
 local function frSlots()
-
+    -- Match the game's own globalFunctions.findEmptyPetSlot calculation:
+    -- base 2 (3 with Premium), +2 Pet Slots pass, and +1 Pet Slot ultimate.
     local n = (LP.MembershipType == Enum.MembershipType.Premium) and 3 or 2
     local gp = LP:FindFirstChild("ownedGamepasses")
     if gp and gp:FindFirstChild("+2 Pet Slots") then n = n + 2 end
@@ -957,7 +940,7 @@ local function frSlots()
         n = n + math.max(0, u.Value)
     end
     n = math.clamp(math.floor(n), 1, 10)
-
+    -- The override can lower the number used, but cannot exceed the game's real capacity.
     if FR.slotOverride then n = math.min(n, math.floor(FR.slotOverride)) end
     return n
 end
@@ -968,7 +951,7 @@ local function frPickSallies()
         if p.Name == SALLY and frUsable(p) then table.insert(owned, p) end
     end
     local set = frEquipped()
-    table.sort(owned, function(a, b) return (set[a] and 1 or 0) > (set[b] and 1 or 0) end)
+    table.sort(owned, function(a, b) return (set[a] and 1 or 0) > (set[b] and 1 or 0) end)   -- fewer swaps
     local n = math.min(#owned, frSlots(), SALLY_GAME_CAP, FR.sallyCap or SALLY_GAME_CAP)
     local out = {}
     for i = 1, n do out[i] = owned[i] end
@@ -988,13 +971,14 @@ local function frPickFarm()
     end
     local byNick = nick ~= ""
     local pool = collect(byNick)
-    if #pool == 0 and byNick then byNick = false pool = collect(false) end
+    if #pool == 0 and byNick then byNick = false pool = collect(false) end   -- nickname matched nothing
     table.sort(pool, function(a, b) return frStrength(a) > frStrength(b) end)
     local out = {}
     for i = 1, math.min(frSlots(), #pool) do out[i] = pool[i] end
     return out, not byNick
 end
 
+-- true when exactly `wanted` is equipped
 local function frMatches(wanted)
     local want = {}
     for _, p in ipairs(wanted) do want[p] = true end
@@ -1016,6 +1000,8 @@ local function frWaitEquipped(pet, shouldBeEquipped, alive, timeout)
     return (set[pet] == true) == shouldBeEquipped
 end
 
+-- Swap sequentially. The previous version sent all unequips and equips back-to-back;
+-- the server could still see the old loadout and reject the new pets because slots were full.
 local function frSetLoadout(wanted, alive)
     local want = {}
     for _, p in ipairs(wanted) do want[p] = true end
@@ -1027,6 +1013,7 @@ local function frSetLoadout(wanted, alive)
         if not alive() then return false, "stopped" end
         local attemptFailed = false
 
+        -- Free the old slots and wait for each server-side change before equipping anything.
         local _, current = frEquipped()
         for _, p in ipairs(current) do
             if not alive() then return false, "stopped" end
@@ -1043,6 +1030,7 @@ local function frSetLoadout(wanted, alive)
             end
         end
 
+        -- Do not equip replacements until every old pet has actually left the equipped list.
         if not attemptFailed then
             for _, p in ipairs(wanted) do
                 if not alive() then return false, "stopped" end
@@ -1088,6 +1076,7 @@ local function frPlan()
             full = full, target = full * frFactor(#sallies), slots = frSlots()}
 end
 
+-- ---------------------------------------------------------------- the loop
 local function frTryRebirth(alive)
     local before = LP.leaderstats.Rebirths.Value
     for _ = 1, 8 do
@@ -1105,12 +1094,14 @@ local function frTryRebirth(alive)
     return LP.leaderstats.Rebirths.Value > before
 end
 
+-- fewest Sallys that make `strength` enough to rebirth (nil = keep farming)
 local function frNeeded(full, strength, count)
     for n = 0, count do
         if strength >= full * frFactor(n) then return n end
     end
 end
 
+-- n Sallys + the strongest farm pets in the slots left over (= fewer swaps each rebirth)
 local function frLoadoutFor(n, p)
     local out = {}
     for i = 1, n do out[#out + 1] = p.sallies[i] end
@@ -1121,7 +1112,7 @@ end
 local function frRun(id)
     local function alive() return S.fastReb == id end
     local fails, done, started = 0, 0, os.clock()
-    local function failed(text)
+    local function failed(text)   -- retry a few times before giving up (lag, respawn, etc.)
         fails = fails + 1
         frStatus(("%s (try %d/5)"):format(text, fails))
         if fails >= 5 then
@@ -1178,7 +1169,7 @@ local function frRun(id)
             if not swapped then
                 if alive() then failed("Speedy Sally swap failed: " .. tostring(reason)) end
             elseif alive() then
-                local need = frRequirement(LP.leaderstats.Rebirths.Value)
+                local need = frRequirement(LP.leaderstats.Rebirths.Value)   -- the game's real number
                 if LP.leaderstats.Strength.Value >= need then
                     frStatus("Rebirthing...")
                     if frTryRebirth(alive) then
@@ -1187,7 +1178,7 @@ local function frRun(id)
                         failed("The server did not accept the rebirth")
                     end
                 end
-
+                -- short of the real number: next pass reads it with the Sallys on and farms the rest
             end
         end
         task.wait(0.1)
@@ -1290,6 +1281,9 @@ Rebirth:AddButton("Anti Rebirth (block rebirth requests)", function()
     end)
 end)
 
+----------------------------------------------------------------------
+-- KILLING
+----------------------------------------------------------------------
 local whitelist, killlist = {}, {}
 local function listText(t)
     local names = {}
@@ -1310,7 +1304,7 @@ local function ensurePunch()
     if t then t.Parent = c return true end
     return false
 end
-local killTP = true
+local killTP = true   -- "Teleport to targets while killing"
 local function hit(p, noTP)
     local c = LP.Character
     local root = alive(p)
@@ -1322,15 +1316,15 @@ local function hit(p, noTP)
         if h then table.insert(hands, h) end
     end
     if #hands == 0 then return end
-
-    if killTP and not noTP and not S.shopping and (me.Position - root.Position).Magnitude > 4 then
+    -- real contact beats faked touches: stand right behind the target
+    if killTP and not noTP and (me.Position - root.Position).Magnitude > 4 then
         me.CFrame = root.CFrame * CFrame.new(0, 0, 2)
         me.AssemblyLinearVelocity = Vector3.zero
     end
     local tool = c:FindFirstChild("Punch")
     if not tool then ensurePunch() tool = c:FindFirstChild("Punch") end
     if tool then
-        pcall(function() tool:Activate() end)
+        pcall(function() tool:Activate() end)      -- the real swing (animation + punch event)
     end
     for _, h in ipairs(hands) do
         firetouchinterest(h, root, 0)
@@ -1504,19 +1498,21 @@ Kill:AddSwitch("Remove Punch Animation", function(on)
 end)
 
 Kill:AddLabel("Brawls").TextSize = 22
-
+-- This version: ReplicatedStorage.Configs holds brawlPhase ("Idle"/"Joining"/"Starting"/"Active"),
+-- brawlRound, brawlStarted, brawlInProgress. Joining = brawlEvent:FireServer("joinBrawl", <current round>);
+-- the server ignores a join without the round number, and attacks are blocked until the brawl is Active.
 local brawlCfg = RS:FindFirstChild("Configs")
 local function bcfg(name) return brawlCfg and brawlCfg:FindFirstChild(name) end
 local function inBrawl(p)
     local c = (p or LP).Character
-    return c ~= nil and c:FindFirstChild("lastMapCFrame") ~= nil
+    return c ~= nil and c:FindFirstChild("lastMapCFrame") ~= nil   -- the game adds this to fighters
 end
 local function joinBrawl()
     local round = bcfg("brawlRound")
     if round then
         send(rEvents.brawlEvent, false, "joinBrawl", round.Value)
     else
-        send(rEvents.brawlEvent, false, "joinBrawl")
+        send(rEvents.brawlEvent, false, "joinBrawl")                   -- older versions: no round argument
     end
 end
 local lastJoinedRound = -1
@@ -1529,7 +1525,7 @@ local function joinBrawlIfPrompted()
         end
         return
     end
-
+    -- old layout fallback
     local gg = LP.PlayerGui:FindFirstChild("gameGui")
     if gg and gg:FindFirstChild("brawlJoinLabel") and gg.brawlJoinLabel.Visible then
         joinBrawl()
@@ -1548,12 +1544,14 @@ Kill:AddSwitch("God Mode (spam join brawl)", loopSwitch("godMode", 0, joinBrawl)
 Kill:AddSwitch("Auto Join Brawls", loopSwitch("autoJoin", 0.25, joinBrawlIfPrompted))
 Kill:AddSwitch("Auto Win Brawls", loopSwitch("autoWin", 0.05, function()
     joinBrawlIfPrompted()
-    if not brawlActive() then return end
+    if not brawlActive() then return end              -- attacks are blocked until it starts
     ensurePunch()
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and (not brawlCfg or inBrawl(p)) then hit(p) end
+        if p ~= LP and (not brawlCfg or inBrawl(p)) then hit(p) end   -- only the other fighters
     end
 end))
+
+
 
 Kill:AddLabel("Players").TextSize = 22
 local specTarget
@@ -1587,6 +1585,9 @@ Kill:AddButton("Size NaN", function()
     pcall(function() send(rEvents.changeSpeedSizeRemote, false, "changeSize", 0 / 0) end)
 end)
 
+----------------------------------------------------------------------
+-- PETS / CRYSTALS
+----------------------------------------------------------------------
 Inv:AddLabel("Pet Shop").TextSize = 22
 local petList = {
     "Blue Birdie", "Orange Hedgehog", "Red Kitty", "Blue Bunny", "Silver Dog",
@@ -1625,6 +1626,9 @@ Inv:AddSwitch("Auto Upgrade Ultimate", loopSwitch("buyUlt", 1, function()
     if selUlt then send(rEvents.ultimatesRemote, false, "upgradeUltimate", selUlt) end
 end))
 
+----------------------------------------------------------------------
+-- INVENTORY / GIFT
+----------------------------------------------------------------------
 Inv:AddLabel("Eating").TextSize = 22
 Inv:AddSwitch("Egg Devour (rapid)", loopSwitch("eggRapid", 0.25, eatEgg))
 local eatItems = {"Tropical Shake", "Energy Shake", "Protein Bar", "TOUGH Bar", "Protein Shake", "ULTRA Shake", "Energy Bar"}
@@ -1668,6 +1672,9 @@ task.spawn(function()
     end
 end)
 
+----------------------------------------------------------------------
+-- TELEPORT
+----------------------------------------------------------------------
 local places = {
     {"Spawn / Main Island", CFrame.new(2, 8, 115)},
     {"Beach", CFrame.new(-8, 9, -169)},
@@ -1690,6 +1697,9 @@ for _, p in ipairs(places) do
     end)
 end
 
+----------------------------------------------------------------------
+-- STATS (session tracker + player specs)
+----------------------------------------------------------------------
 local statDefs = {
     {"Strength", "Strength"}, {"Rebirths", "Rebirths"}, {"Durability", "Durability"}, {"Agility", "Agility"},
     {"Kills", "Kills"}, {"Evil Karma", "evilKarma"}, {"Good Karma", "goodKarma"}, {"Brawls", "Brawls"},
@@ -1761,7 +1771,7 @@ local function multiplier(plr, ultName, perLevel, petA, petB)
     return m
 end
 task.spawn(function()
-    while task.wait(0.5) do
+    while task.wait(0.25) do
         if inspect and inspect.Parent then
             specName.Text = "Name: " .. inspect.DisplayName .. " (" .. inspect.Name .. ")"
             for _, d in ipairs(statDefs) do
@@ -1780,6 +1790,9 @@ task.spawn(function()
     end
 end)
 
+----------------------------------------------------------------------
+-- CALCULATOR
+----------------------------------------------------------------------
 local function packCalc(title, inputTitle, factor)
     local folder = Calc:AddFolder(title)
     local base = 0
@@ -1795,6 +1808,9 @@ end
 packCalc("Pack Damage Calculator", "Base strength", 0.10)
 packCalc("Pack Durability Calculator", "Base durability", 1.5)
 
+----------------------------------------------------------------------
+-- REBIRTH GLITCH CALCULATOR (standalone math; no game data accessed)
+----------------------------------------------------------------------
 local RB_ROCKS = {
     {"Industrial", 40500}, {"Ancient Jungle", 16250}, {"Muscle King", 12500},
     {"Legends", 2500}, {"Inferno", 1125}, {"Mystic", 750}, {"Frozen", 375},
@@ -1829,6 +1845,7 @@ local function rbSetText(label, text)
 end
 
 RebirthCalc:AddLabel("REBIRTH GLITCH CALCULATOR").TextSize = 22
+RebirthCalc:AddLabel("Math-only calculator: enter rebirths, level, and XP. It does not read or change game data.")
 local rbInput = RebirthCalc:AddFolder("Start State")
 local rbRebirthInput = rbInput:AddTextBox("Rebirths", function(t)
     local n = tonumber(t)
@@ -1929,6 +1946,9 @@ RebirthCalc:AddButton("Calculate Rebirth Glitch", function()
     rbSetText(rbResults, table.concat(lines, "\n"))
 end)
 
+----------------------------------------------------------------------
+-- MUSIC
+----------------------------------------------------------------------
 local playlistFile = "UnifiedHubPlaylist_" .. LP.Name .. ".txt"
 local playlist, idx, mp3Url, sound, paused, fileCount = {}, 0, "", nil, false, 0
 pcall(function()
@@ -1978,11 +1998,19 @@ Music:AddButton("Next", function() if #playlist > 0 then idx = idx % #playlist +
 Music:AddButton("Previous", function() if #playlist > 0 then idx = (idx - 2) % #playlist + 1 playUrl(playlist[idx]) end end)
 Music:AddButton("Clear Playlist", function() playlist = {} idx = 0 savePlaylist() end)
 
+
+----------------------------------------------------------------------
+-- MILLION WARRIOR KILLER
+-- Workspace.enemyNPCs["Battle Island"] has one "enemySpawn" folder per enemy:
+--   enemySpawn.stats.Health / MaxHealth (NumberValues)  +  the enemy Model (with HumanoidRootPart).
+-- Visits every ALIVE enemy one by one (following it as it moves), auto punch on, repeats forever.
+-- Falls back to the recorded coordinates if the enemy folders can't be found.
+----------------------------------------------------------------------
 local mw = {
-    island = "Both",
-    dwell = 20,
-    height = 0,
-    back = 2.5,
+    island = "Both",   -- "Both", "Battle Island" or "Christmas Island"
+    dwell = 20,        -- max seconds on one enemy before moving on
+    height = 0,        -- vertical offset
+    back = 2.5,        -- studs in front of the enemy
     fallback = {
         Vector3.new(-4904.69, 9.23, 3651.11), Vector3.new(-5356.31, 15.63, 3724.16), Vector3.new(-5015.58, 23.70, 3764.33),
         Vector3.new(-4869.46, 15.63, 3817.51), Vector3.new(-4932.25, 16.81, 4005.14), Vector3.new(-5035.44, 19.28, 4094.55),
@@ -1991,6 +2019,7 @@ local mw = {
     },
 }
 
+-- every enemy slot: {spawn = folder, hp = Health value, max = MaxHealth value}
 function mw.slots()
     local out = {}
     local root = workspace:FindFirstChild("enemyNPCs")
@@ -2008,6 +2037,7 @@ function mw.slots()
     return out
 end
 
+-- the live enemy model + its root inside a slot (nil while it is dead / respawning)
 function mw.enemy(slot)
     for _, m in ipairs(slot.spawn:GetChildren()) do
         if m:IsA("Model") then
@@ -2036,7 +2066,7 @@ end
 
 function mw.go(pos, lookAt)
     local r = hrp()
-    if not r or S.pickupBusy or S.shopping then return end
+    if not r or S.pickupBusy then return end   -- let the candy / present grab finish first
     local at = pos + Vector3.new(0, mw.height, mw.back)
     r.CFrame = CFrame.lookAt(at, Vector3.new(lookAt.X, at.Y, lookAt.Z))
     r.AssemblyLinearVelocity = Vector3.zero
@@ -2078,14 +2108,14 @@ MW:AddSwitch("Million Warrior Killer", function(on)
     end
     local id = {}
     S.mwKiller = id
-    task.spawn(function()
+    task.spawn(function()   -- constant auto punch while enabled
         while S.mwKiller == id do
             pcall(mw.punch, mw.curRoot)
             task.wait(0.05)
         end
         mw.curRoot = nil
     end)
-    task.spawn(function()
+    task.spawn(function()   -- teleport loop
         local idx = 0
         while S.mwKiller == id do
             local slots = mw.slots()
@@ -2093,7 +2123,7 @@ MW:AddSwitch("Million Warrior Killer", function(on)
                 pcall(function() mw.status.Text = "Status: Christmas Island enemies not found" end)
                 task.wait(1)
             elseif #slots == 0 then
-
+                -- enemy folders not found: just visit the recorded coordinates 1 by 1
                 for i, pos in ipairs(mw.fallback) do
                     if S.mwKiller ~= id then break end
                     mw.curRoot = nil
@@ -2105,12 +2135,12 @@ MW:AddSwitch("Million Warrior Killer", function(on)
                     end
                 end
             else
-
+                -- next alive enemy after the last one we did (round-robin = 1 by 1, on repeat)
                 local picked
                 for step = 1, #slots do
                     local sl = slots[(idx + step - 1) % #slots + 1]
                     local _, r = mw.enemy(sl)
-
+                    -- far islands aren't loaded until you're there, so a spawn point is enough
                     if sl.hp.Value > 0 and (r or sl.spawn:FindFirstChild("spawnCFrame")) then
                         picked = sl
                         idx = (idx + step) % #slots
@@ -2133,7 +2163,7 @@ MW:AddSwitch("Million Warrior Killer", function(on)
                     local slotIdx = idx == 0 and #slots or idx
                     while S.mwKiller == id and tick() - t0 < mw.dwell do
                         local m2, r2 = mw.enemy(picked)
-                        if not (m2 and r2) or picked.hp.Value <= 0 then break end
+                        if not (m2 and r2) or picked.hp.Value <= 0 then break end   -- killed (or despawned)
                         mw.curRoot = r2
                         mw.go(r2.Position, r2.Position)
                         pcall(function()
@@ -2148,11 +2178,16 @@ MW:AddSwitch("Million Warrior Killer", function(on)
     end)
 end)
 
-;(function()
-local Winter = MW
+----------------------------------------------------------------------
+-- WINTER: candy + presents
+-- Pressing E in game sends WinterRequest "gather" for the candy / present next to you.
+-- This sends the same request (through the rate limiter) when you're in the game's own reach.
+----------------------------------------------------------------------
+;(function()   -- own function: the main script is at Lua's 200-local limit
+local Winter = MW   -- same tab: a 14th tab gets cut off (the tab bar cannot scroll)
 local W = {candy = false, gifts = false, autoTP = false, got = 0}
-local skip = setmetatable({}, {__mode = "k"})
-
+local skip = setmetatable({}, {__mode = "k"})   -- pickup -> don't retry before this time
+-- places where the game spawns pickups (read from the place file), used to load far areas
 local SPOTS = {
     Vector3.new(-97, 4, 208), Vector3.new(-100, 4, -359), Vector3.new(18, 4, 1906), Vector3.new(2489, 3, 1198),
     Vector3.new(-2926, 4, -506), Vector3.new(-7017, 4, -1333), Vector3.new(4243, 988, -4006),
@@ -2162,16 +2197,18 @@ local SPOTS = {
     Vector3.new(7653, 27, 6068), Vector3.new(8291, 27, 5784), Vector3.new(8107, 27, 6326),
 }
 
+-- Candy Shop trip: travel to Christmas Island, stand in the shop circle (the server checks that
+-- you're really there before it sells anything), then go back once you close the window.
 local function mapName()
     local v = LP:FindFirstChild("currentMap")
     return v and v.Value or "?"
 end
-local function onIsland()
+local function onIsland()   -- the game's map value, or simply standing on the island
     local r = hrp()
     return mapName() == "Christmas Island"
         or (r ~= nil and (r.Position - Vector3.new(8000, 24, 6000)).Magnitude < 700)
 end
-local function travelCircle(areaName, near)
+local function travelCircle(areaName, near)   -- one of the game's travel circles
     local folder = workspace:FindFirstChild("areaCircles")
     if not folder then return end
     for _, m in ipairs(folder:GetChildren()) do
@@ -2189,16 +2226,16 @@ local function waitFor(seconds, fn)
         task.wait(0.2)
     end
 end
-
+-- Same remote the prompt's YES button calls: areaTravelRemote("travelToArea", circle). No prompt needed.
 local lastReply = "nothing sent"
 local function travel(circle, inner, arrived)
     local remote = rEvents:FindFirstChild("areaTravelRemote")
     if not remote then lastReply = "areaTravelRemote not found" return end
     for _ = 1, 3 do
-        tp(CFrame.new(inner.Position + Vector3.new(0, 3, 0)))
+        tp(CFrame.new(inner.Position + Vector3.new(0, 3, 0)))   -- stand on the circle
         local r = hrp()
         if r then r.AssemblyLinearVelocity = Vector3.zero end
-        task.wait(1)
+        task.wait(1)                                            -- let the server see you there
         local ok, reply = pcall(send, remote, true, "travelToArea", circle)
         lastReply = (ok and "server replied " or "error ") .. tostring(reply)
         local done = waitFor(5, arrived)
@@ -2206,30 +2243,27 @@ local function travel(circle, inner, arrived)
     end
 end
 
-local function goToShop()
+local function shopTrip()
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    local gui = pg and pg:FindFirstChild("gameGui")
+    local menu = gui and gui:FindFirstChild("candyShopMenu")
+    local open = gui and gui:FindFirstChild("WinterOpen")
     local start = hrp()
-    if not start then return end
-    local origin, wasThere = start.CFrame, onIsland()
-    S.shopping = true
-    task.wait(1)
-
-    local function comeBack()
-        if not wasThere then
-            local back, inner = travelCircle("Beach", Vector3.new(8000, 24, 6000))
-            if back then travel(back, inner, function() return not onIsland() end) end
-            tp(origin)
-            task.wait(1)
-            tp(origin)
-        end
-        S.shopping = nil
+    if not (menu and open and start) then
+        notify("Candy Shop", "Shop window not found (is the Christmas event still on?)")
+        return
     end
+    local function shown()
+        local y = menu.Position.Y.Scale
+        return menu.Visible and y > -0.5 and y < 1.4
+    end
+    local origin, wasThere = start.CFrame, onIsland()
 
     if not wasThere then
-        tp(CFrame.new(Vector3.new(439, 7, -647)))
+        tp(CFrame.new(Vector3.new(439, 7, -647)))   -- the red portal at the Beach (loads it in)
         local circle, inner = waitFor(5, function() return travelCircle("Christmas Island") end)
         if not (circle and travel(circle, inner, onIsland)) then
             tp(origin)
-            S.shopping = nil
             notify("Candy Shop", circle and ("Travel failed: " .. lastReply .. ", map " .. mapName())
                 or "The Christmas Island portal circle wasn't found", 12)
             return
@@ -2241,140 +2275,42 @@ local function goToShop()
         local m = folder and folder:FindFirstChild("CandyShop")
         return m and m:FindFirstChild("circleInner")
     end)
-    if not shopCircle then
-        notify("Candy Shop", "Couldn't find the shop on the island")
-        comeBack()
-        return
-    end
-    tp(CFrame.new(shopCircle.Position + Vector3.new(0, 3, 0)))
-    task.wait(1)
-    return comeBack
-end
-
-local function openShop()
-    local pg = LP:FindFirstChildOfClass("PlayerGui")
-    local gui = pg and pg:FindFirstChild("gameGui")
-    local menu = gui and gui:FindFirstChild("candyShopMenu")
-    local open = gui and gui:FindFirstChild("WinterOpen")
-    if not (menu and open) then
-        notify("Candy Shop", "Shop window not found (is the Christmas event still on?)")
-        return
-    end
-    local function shown()
-        local y = menu.Position.Y.Scale
-        return menu.Visible and y > -0.5 and y < 1.4
-    end
-    local comeBack = goToShop()
-    if not comeBack then return end
-    if not waitFor(4, shown) then open:Fire(menu) end
-    if waitFor(3, shown) then
-        notify("Candy Shop", "Close the shop window to go back")
-        while shown() and menu.Parent and S.shopping do task.wait(0.2) end
+    if shopCircle then
+        tp(CFrame.new(shopCircle.Position + Vector3.new(0, 3, 0)))
+        if not waitFor(4, shown) then open:Fire(menu) end   -- the circle normally opens it by itself
+        if waitFor(3, shown) then
+            notify("Candy Shop", "Close the shop window to go back")
+            while shown() and menu.Parent do task.wait(0.2) end
+        else
+            notify("Candy Shop", "The shop window didn't open")
+        end
     else
-        notify("Candy Shop", "The shop window didn't open")
+        notify("Candy Shop", "Couldn't find the shop on the island")
     end
-    comeBack()
+
+    if not wasThere then
+        local back, inner = travelCircle("Beach", Vector3.new(8000, 24, 6000))   -- the island's return gate
+        if back then travel(back, inner, function() return not onIsland() end) end
+        tp(origin)
+        task.wait(1)
+        tp(origin)   -- again, in case the game moved you late
+    end
 end
 
 local shopBusy = false
-local function withShop(fn)
-    if shopBusy then return end
-    shopBusy = true
-    local ok, err = pcall(fn)
-    shopBusy = false
-    if not ok then
-        S.shopping = nil
-        notify("Candy Shop", "Error: " .. tostring(err), 6)
-    end
-end
 Winter:AddButton("Open Candy Shop (teleports there and back)", function()
-    task.spawn(withShop, openShop)
-end)
-
-Winter:AddLabel("Candy Shop Auto Buy").TextSize = 22
-local BOOSTS = {
-    {"Strength", "Strength Rush", 300}, {"Durability", "Iron Gingerbread", 300}, {"Agility", "Sleigh Speed", 200},
-    {"Gems", "Gem Flurry", 350}, {"Candy", "Candy Frenzy", 600}, {"Rep", "Peppermint Pace", 200},
-}
-local picked, retryAt = {}, {}
-local refillMin, perTrip = 1, 1
-local buyStatus = Winter:AddLabel("Auto buy: off")
-local function buySay(t) pcall(function() buyStatus.Text = "Auto buy: " .. t end) end
-local function expiry(id) return tonumber(LP:GetAttribute("CandyBoost" .. id)) or 0 end
-local function candies()
-    local v = LP:FindFirstChild("Candies")
-    return v and v.Value or 0
-end
-local function due(b, margin)
-    local id = b[1]
-    return picked[id] and os.clock() >= (retryAt[id] or 0)
-        and expiry(id) - workspace:GetServerTimeNow() < (refillMin + margin) * 60
-end
-
-local function buyTrip()
-    local comeBack = goToShop()
-    if not comeBack then
-        for _, b in ipairs(BOOSTS) do retryAt[b[1]] = os.clock() + 300 end
+    if shopBusy then return end
+    local blocker = (S.mwKiller and "Million Warrior Killer") or (S.king and "Auto Teleport to Muscle King")
+        or (S.cycle and "Farm / Presents / Muscle King") or (S.winter and W.autoTP and "Auto TP to candy / presents")
+    if blocker then
+        notify("Candy Shop", "Turn off " .. blocker .. " first")
         return
     end
-    local remote = rEvents:FindFirstChild("WinterRequest")
-    for _, b in ipairs(BOOSTS) do
-        local id, title, cost = b[1], b[2], b[3]
-        if remote and due(b, 10) then
-            for _ = 1, perTrip do
-                if not S.autoBuy or candies() < cost then break end
-                local before = expiry(id)
-                buySay("buying " .. title)
-                send(remote, true, "buy", "boost:" .. id, before)
-                if not waitFor(3, function() return expiry(id) > before end) then
-                    retryAt[id] = os.clock() + 300
-                    notify("Candy Shop", "Couldn't buy " .. title .. ", trying again in 5 minutes", 6)
-                    break
-                end
-            end
-        end
-    end
-    comeBack()
-end
-
-for _, b in ipairs(BOOSTS) do
-    Winter:AddSwitch("Select: " .. b[2] .. " (" .. b[1] .. ", " .. b[3] .. " Candies)", function(on) picked[b[1]] = on end)
-end
-Winter:AddTextBox("Rebuy when under (minutes, default 1)", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then refillMin = n end
-end, {["clear"] = false})
-Winter:AddTextBox("Purchases per boost each trip (default 1)", function(t)
-    local n = tonumber(t)
-    if n and n >= 1 then perTrip = math.floor(n) end
-end, {["clear"] = false})
-Winter:AddSwitch("Auto buy selected boosts", function(on)
-    if not on then
-        S.autoBuy = nil
-        buySay("off")
-        return
-    end
-    local id = {}
-    S.autoBuy = id
-    retryAt = {}
+    shopBusy = true
     task.spawn(function()
-        while S.autoBuy == id do
-            local need, short, any = false, false, false
-            for _, b in ipairs(BOOSTS) do
-                any = any or picked[b[1]]
-                if due(b, 0) then
-                    if candies() >= b[3] then need = true else short = true end
-                end
-            end
-            if need and not shopBusy then
-                withShop(buyTrip)
-            elseif not any then
-                buySay("select at least one boost")
-            else
-                buySay(short and "not enough Candies" or "watching your boosts")
-            end
-            task.wait(2)
-        end
+        local ok, err = pcall(shopTrip)
+        shopBusy = false
+        if not ok then notify("Candy Shop", "Error: " .. tostring(err), 6) end
     end)
 end)
 
@@ -2390,7 +2326,7 @@ end
 local function partOf(m)
     return m:IsA("Model") and (m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)) or nil
 end
-local function inReach(pos)
+local function inReach(pos)   -- same test as the game's WinterRules.reach
     local r, h = hrp(), hum()
     if not (r and h) or h.Health <= 0 then return false end
     local d = r.Position - pos
@@ -2423,7 +2359,7 @@ local function grab(alive, m, part, canTP, stay)
         local r = hrp()
         if r then r.AssemblyLinearVelocity = Vector3.zero end
         moved = true
-        task.wait(0.35)
+        task.wait(0.35)   -- let the server see where you are
     end
     local function taken()
         return m.Parent == nil or (isGift and m:GetAttribute("OpeningAt") ~= nil)
@@ -2441,10 +2377,10 @@ local function grab(alive, m, part, canTP, stay)
         if isGift then
             skip[m] = os.clock() + 30
             local t0 = os.clock()
-            while (moved or stay) and alive() and os.clock() - t0 < 3 do task.wait(0.1) end
+            while (moved or stay) and alive() and os.clock() - t0 < 3 do task.wait(0.1) end   -- stay while it opens
         end
     else
-        skip[m] = os.clock() + 60
+        skip[m] = os.clock() + 60   -- the server said no; leave it for a minute
     end
 end
 
@@ -2452,14 +2388,14 @@ local function run(id)
     local spot = 0
     while S.winter == id do
         local m, part
-        if not (S.cycle or S.shopping) then m, part = nearest() end
-        if S.cycle or S.shopping then
-            task.wait(0.5)
+        if not S.cycle then m, part = nearest() end
+        if S.cycle then
+            task.wait(0.5)   -- the Muscle King cycle is driving; don't fight it
         elseif m then
             grab(function() return S.winter == id end, m, part, W.autoTP)
             S.pickupBusy = nil
         elseif W.autoTP and not S.mwKiller then
-
+            -- nothing loaded nearby: hop to the next pickup area (skipped while Warrior Killer runs)
             spot = spot % #SPOTS + 1
             say(("Status: checking area %d/%d (%d collected)"):format(spot, #SPOTS, W.got))
             S.pickupBusy = true
@@ -2501,8 +2437,15 @@ end
 Winter:AddSwitch("Auto collect candy", function(on) W.candy = on refresh() end)
 Winter:AddSwitch("Auto open presents", function(on) W.gifts = on refresh() end)
 Winter:AddSwitch("Auto TP to candy / presents", function(on) W.autoTP = on end)
+Winter:AddLabel("Auto TP off: only grabs what you walk up to.")
 
-local C = {target = 20, refill = 1}
+----------------------------------------------------------------------
+-- FARM / PRESENTS / MUSCLE KING
+-- Opens presents until the present x2 Strength timer reaches the target, travels to Muscle King
+-- (same travel as "Auto Teleport to Muscle King"), stays, and goes out again when the timer is low.
+-- The game keeps that timer on your player: attribute "Present2x_Strength" = time it ends.
+----------------------------------------------------------------------
+local C = {target = 20, refill = 1}   -- minutes
 
 local function boostLeft()
     local ends = tonumber(LP:GetAttribute("Present2x_Strength")) or 0
@@ -2527,10 +2470,7 @@ local function runCycle(id)
             collecting = true
         end
 
-        if S.shopping then
-            cycleSay("paused while at the Candy Shop")
-            task.wait(0.5)
-        elseif S.mwKiller or S.king then
+        if S.mwKiller or S.king then
             S.pickupBusy = nil
             cycleSay("paused, turn off " .. (S.mwKiller and "Million Warrior Killer" or "Auto Teleport to Muscle King"))
             task.wait(0.5)
@@ -2595,9 +2535,11 @@ Winter:AddTextBox("Go out again below (minutes, default 1)", function(t)
 end, {["clear"] = false})
 end)()
 
+----------------------------------------------------------------------
+-- INFO: Destroy GUI (stops every loop, removes the hub)
+----------------------------------------------------------------------
 Info:AddButton("Destroy GUI", function()
-    pcall(function() S.toggleGui:Destroy() end)
-
+    -- stop every running loop / connection
     for k, v in pairs(S) do
         if typeof(v) == "RBXScriptConnection" then pcall(function() v:Disconnect() end) end
         S[k] = nil
@@ -2608,7 +2550,7 @@ Info:AddButton("Destroy GUI", function()
         local snd = SoundService:FindFirstChild("UnifiedHubSound")
         if snd then snd:Stop() snd:Destroy() end
     end)
-
+    -- find and remove the hub's ScreenGui (the one containing the "Unified Hub" title)
     local roots = {}
     pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
     pcall(function() if gethui then table.insert(roots, gethui()) end end)
