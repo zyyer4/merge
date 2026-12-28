@@ -428,11 +428,39 @@ Main:AddSwitch("Spin Fortune Wheel", loopSwitch("wheel", 1, function()
     send(rEvents.openFortuneWheelRemote, false, "openFortuneWheel", RS.fortuneWheelChances["Fortune Wheel"])
 end))
 
-Main:AddSwitch("Hide Stat Frames", function(on)
-    for _, o in ipairs(RS:GetChildren()) do
-        if o.Name:match("Frame$") and o:IsA("GuiObject") then o.Visible = not on end
+do
+    -- The "+Strength / Durability / Agility / Gems" popups are drawn in PlayerGui.statEffectsGui.
+    -- Turning that layer off hides all of them; the templates are hidden too as a backup.
+    local names = {"strengthFrame", "durabilityFrame", "agilityFrame", "gemsFrame",
+        "tokensFrame", "goodKarmaFrame", "evilKarmaFrame"}
+    local function setPopups(show)
+        local pg = LP:FindFirstChildOfClass("PlayerGui")
+        local layer = pg and pg:FindFirstChild("statEffectsGui")
+        if layer then layer.Enabled = show end
+        -- Damage numbers and "KO!" over Million Warriors (and players) are copies of one template.
+        local dmgPart = RS:FindFirstChild("guiDamagePart", true)
+        local dmgGui = dmgPart and dmgPart:FindFirstChild("damageGui")
+        if dmgGui then dmgGui.Enabled = show end
+        local ui = RS:FindFirstChild("UI")
+        for _, name in ipairs(names) do
+            local a, b = RS:FindFirstChild(name), ui and ui:FindFirstChild(name)
+            if a and a:IsA("GuiObject") then a.Visible = show end
+            if b and b:IsA("GuiObject") then b.Visible = show end
+        end
     end
-end)
+    S.setPopups = setPopups
+    Main:AddSwitch("Hide Stat Frames", function(on)
+        if S.statConn then S.statConn:Disconnect() S.statConn = nil end
+        S.popupsHidden = on or nil
+        setPopups(not on)
+        local pg = LP:FindFirstChildOfClass("PlayerGui")
+        if on and pg then   -- stay hidden if the game rebuilds the layer
+            S.statConn = pg.ChildAdded:Connect(function(c)
+                if c.Name == "statEffectsGui" then c.Enabled = false end
+            end)
+        end
+    end)
+end
 
 Main:AddSwitch("Remove Ad Portals", function(on)
     if S.portalConn then S.portalConn:Disconnect() S.portalConn = nil end
@@ -2806,6 +2834,7 @@ end)()
 ----------------------------------------------------------------------
 Info:AddButton("Destroy GUI", function()
     -- stop every running loop / connection
+    if S.popupsHidden then pcall(S.setPopups, true) end
     for k, v in pairs(S) do
         if typeof(v) == "RBXScriptConnection" then pcall(function() v:Disconnect() end) end
         S[k] = nil
