@@ -8,7 +8,6 @@ local Lighting = game:GetService("Lighting")
 local StarterGui = game:GetService("StarterGui")
 local VirtualUser = game:GetService("VirtualUser")
 local TeleportService = game:GetService("TeleportService")
-local SoundService = game:GetService("SoundService")
 local LP = Players.LocalPlayer
 local rEvents = RS:WaitForChild("rEvents")
 
@@ -174,18 +173,18 @@ local Rebirth = window:AddTab("Rebirth")
 local Farm = window:AddTab("Farming")
 local Kill = window:AddTab("Killing")
 local MW = window:AddTab("Warrior Killer")
+local Santa = window:AddTab("Santa Island")
 local Inv = window:AddTab("Inventory")
 local Tele = window:AddTab("Teleport")
 local StatsT = window:AddTab("Stats")
 local Calc = window:AddTab("Calculator")
-local Music = window:AddTab("Music")
 
 Main:Show()
 
 ;(function()
     local keepOn = {["Show Pets"] = true, ["Show Other Pets"] = true, ["Teleport to targets while killing"] = true, ["Keep auto movement on at Candy Shop"] = true}
     local switches = {}
-    for _, tab in ipairs({Info, Main, Rebirth, Farm, Kill, MW, Inv, Tele, StatsT, Calc, Music}) do
+    for _, tab in ipairs({Info, Main, Rebirth, Farm, Kill, MW, Santa, Inv, Tele, StatsT, Calc}) do
         local add = tab.AddSwitch
         tab.AddSwitch = function(self, name, callback)
             local entry = {on = false, callback = callback}
@@ -2350,55 +2349,9 @@ RebirthGlitch:AddButton("Calculate Rebirth Glitch", function()
 end)
 end
 
-local playlistFile = "UnifiedHubPlaylist_" .. LP.Name .. ".txt"
-local playlist, idx, mp3Url, sound, paused, fileCount = {}, 0, "", nil, false, 0
-pcall(function()
-    if isfile(playlistFile) then
-        for u in readfile(playlistFile):gmatch("[^,]+") do table.insert(playlist, u) end
-    end
-end)
-local function savePlaylist() pcall(function() writefile(playlistFile, table.concat(playlist, ",")) end) end
-local timeLbl = Music:AddLabel("00:00 / 00:00")
-local function mmss(s) s = math.floor(s or 0) return string.format("%02d:%02d", math.floor(s / 60), s % 60) end
-
-local function playUrl(url)
-    if url == "" then return end
-    fileCount = fileCount + 1
-    local f = "UnifiedHubMusic_" .. fileCount .. ".mp3"
-    local ok = pcall(function() writefile(f, game:HttpGet(url)) end)
-    if not ok then notify("Music", "Could not download that URL") return end
-    if sound then sound:Destroy() end
-    sound = Instance.new("Sound")
-    sound.Name, sound.Parent, sound.Volume = "UnifiedHubSound", SoundService, 1
-    sound.SoundId = getcustomasset(f)
-    sound:Play()
-    paused = false
-    sound.Ended:Connect(function()
-        if not sound.Looped and not paused and #playlist > 0 then
-            idx = idx % #playlist + 1
-            playUrl(playlist[idx])
-        end
-    end)
-end
-task.spawn(function()
-    while task.wait(0.2) do
-        if sound and sound.Parent then timeLbl.Text = mmss(sound.TimePosition) .. " / " .. mmss(sound.TimeLength) end
-    end
-end)
-
-Music:AddTextBox("MP3 URL", function(t) mp3Url = t end, {["clear"] = false})
-Music:AddButton("Play", function() playUrl(mp3Url) end)
-Music:AddButton("Pause", function() if sound and sound.IsPlaying then sound:Pause() paused = true end end)
-Music:AddButton("Resume", function() if sound then paused = false sound:Resume() end end)
-Music:AddButton("Stop", function() if sound then sound:Stop() paused = false end end)
-Music:AddTextBox("Volume (0-5)", function(t) local n = tonumber(t) if sound and n then sound.Volume = math.clamp(n, 0, 5) end end, {["clear"] = false})
-Music:AddButton("Toggle Loop", function() if sound then sound.Looped = not sound.Looped end end)
-Music:AddButton("Add URL to Playlist", function() if mp3Url ~= "" then table.insert(playlist, mp3Url) savePlaylist() end end)
-Music:AddButton("Play Playlist", function() if #playlist > 0 then idx = 1 playUrl(playlist[1]) end end)
-Music:AddButton("Next", function() if #playlist > 0 then idx = idx % #playlist + 1 playUrl(playlist[idx]) end end)
-Music:AddButton("Previous", function() if #playlist > 0 then idx = (idx - 2) % #playlist + 1 playUrl(playlist[idx]) end end)
-Music:AddButton("Clear Playlist", function() playlist = {} idx = 0 savePlaylist() end)
-
+----------------------------------------------------------------------
+-- Enemy killer engine (shared by the Warrior Killer and Santa Island tabs)
+----------------------------------------------------------------------
 local mw = {
     island = "Battle Island",
     mode = "Glide",
@@ -2406,6 +2359,7 @@ local mw = {
     dwell = 20,
     height = 0,
     back = 2.5,
+    pause = 0,
     fallback = {
         Vector3.new(-4904.69, 9.23, 3651.11), Vector3.new(-5356.31, 15.63, 3724.16), Vector3.new(-5015.58, 23.70, 3764.33),
         Vector3.new(-4869.46, 15.63, 3817.51), Vector3.new(-4932.25, 16.81, 4005.14), Vector3.new(-5035.44, 19.28, 4094.55),
@@ -2530,6 +2484,7 @@ function mw.travel(id)
         end
         if S.mwKiller ~= id then return false end
         task.wait(1)
+        if S.mwKiller ~= id then return false end
         pcall(send, remote, true, "travelToArea", circle)
         local t1 = os.clock()
         while S.mwKiller == id and os.clock() - t1 < 8 and not mw.onMap(name) do task.wait(0.2) end
@@ -2543,66 +2498,33 @@ function mw.travel(id)
     return false
 end
 
-MW:AddLabel("Million Warrior Killer").TextSize = 22
-mw.status = MW:AddLabel("Status: off")
-mw.drop = MW:AddDropdown("Enemies to kill", function(sel)
-    if sel == "Santa enemies (Christmas Island)" then
-        mw.island = "Christmas Island"
-    else
-        mw.island = "Battle Island"
-    end
-    mw.curRoot = nil
-    pcall(function() mw.status.Text = "Status: target = " .. mw.island end)
-end)
-for _, name in ipairs({"Battle Island", "Santa enemies (Christmas Island)"}) do mw.drop:Add(name) end
-mw.modeDrop = MW:AddDropdown("Movement", function(sel)
-    mw.mode = (sel == "Teleport (old way, instant, may kick)") and "Teleport" or "Glide"
-    mw.lastT = nil
-    pcall(function() mw.status.Text = "Status: movement = " .. mw.mode end)
-end)
-mw.modeDrop:Add("Glide (new way, speed-capped)")
-mw.modeDrop:Add("Teleport (old way, instant, may kick)")
-MW:AddTextBox("Glide speed cap, studs/s (blank = 90% of your walk speed)", function(t)
-    local n = tonumber(t)
-    mw.speed = (n and n > 0) and n or nil
-end, {["clear"] = false})
-mw.pause = 0
 function mw.rest(id)
     mw.curRoot = nil
     local t0 = os.clock()
     while S.mwKiller == id and os.clock() - t0 < mw.pause do
-        pcall(function() mw.status.Text = "Status: waiting before the next warrior" end)
+        mw.say("waiting before the next enemy")
         task.wait(0.1)
     end
 end
-MW:AddTextBox("Pause between warriors, seconds (default 0)", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then mw.pause = n end
-end, {["clear"] = false})
-MW:AddTextBox("Max seconds per enemy (default 20)", function(t)
-    local n = tonumber(t)
-    if n and n > 0 then mw.dwell = n end
-end, {["clear"] = false})
-MW:AddTextBox("Distance in front of enemy (default 2.5)", function(t)
-    local n = tonumber(t)
-    if n then mw.back = n end
-end, {["clear"] = false})
-MW:AddTextBox("Height offset (default 0)", function(t)
-    local n = tonumber(t)
-    if n then mw.height = n end
-end, {["clear"] = false})
 
-MW:AddSwitch("Million Warrior Killer", function(on)
+function mw.stop()
     if S.mwNC then S.mwNC:Disconnect() S.mwNC = nil end
-    if not on then
+    if S.mwKiller then
         S.mwKiller = nil
+        mw.curRoot = nil
         mw.say("off")
         unequipTool("Punch")
-        return
     end
+end
+
+function mw.start(island, statusLabel)
+    mw.stop()
+    mw.island, mw.status = island, statusLabel
     local id = {}
     S.mwKiller = id
     mw.lastT = nil
+    mw.curRoot = nil
+    mw.say("starting...")
     S.mwNC = RunService.Stepped:Connect(function()
         local c = LP.Character
         if c and mw.mode ~= "Teleport" then
@@ -2694,24 +2616,76 @@ MW:AddSwitch("Million Warrior Killer", function(on)
             end
         end
     end)
-end)
+end
+
+-- the two killer switches: only one can run at a time
+local warriorSw, santaSw
+local function killerSwitch(island, statusLabel, otherSwitch)
+    return function(on)
+        if on then
+            mw.start(island, statusLabel)
+            local other = otherSwitch()
+            if other then pcall(function() other:Set(false) end) end
+        elseif S.mwKiller and mw.island == island then
+            mw.stop()
+        end
+    end
+end
+
+----------------------------------------------------------------------
+-- WARRIOR KILLER tab
+----------------------------------------------------------------------
+MW:AddLabel("Million Warrior Killer").TextSize = 22
+local warriorStatus = MW:AddLabel("Status: off")
+mw.status = warriorStatus
+warriorSw = MW:AddSwitch("Million Warrior Killer", killerSwitch("Battle Island", warriorStatus, function() return santaSw end))
+
+do
+    local settingsFolder = MW:AddFolder("Settings (Santa killer uses these too)")
+    local modeDrop = settingsFolder:AddDropdown("Movement", function(sel)
+        mw.mode = (sel == "Teleport (old way, instant, may kick)") and "Teleport" or "Glide"
+        mw.lastT = nil
+        mw.say("movement = " .. mw.mode)
+    end)
+    modeDrop:Add("Glide (new way, speed-capped)")
+    modeDrop:Add("Teleport (old way, instant, may kick)")
+    settingsFolder:AddTextBox("Glide speed cap, studs/s (blank = 90% of your walk speed)", function(t)
+        local n = tonumber(t)
+        mw.speed = (n and n > 0) and n or nil
+    end, {["clear"] = false})
+    settingsFolder:AddTextBox("Pause between enemies, seconds (default 0)", function(t)
+        local n = tonumber(t)
+        if n and n >= 0 then mw.pause = n end
+    end, {["clear"] = false})
+    settingsFolder:AddTextBox("Max seconds per enemy (default 20)", function(t)
+        local n = tonumber(t)
+        if n and n > 0 then mw.dwell = n end
+    end, {["clear"] = false})
+    settingsFolder:AddTextBox("Distance in front of enemy (default 2.5)", function(t)
+        local n = tonumber(t)
+        if n then mw.back = n end
+    end, {["clear"] = false})
+    settingsFolder:AddTextBox("Height offset (default 0)", function(t)
+        local n = tonumber(t)
+        if n then mw.height = n end
+    end, {["clear"] = false})
+end
+
+----------------------------------------------------------------------
+-- SANTA ISLAND tab: enemies, candy & presents, Muscle King cycle, Candy Shop
+----------------------------------------------------------------------
+Santa:AddLabel("Santa Enemy Killer").TextSize = 22
+local santaStatus = Santa:AddLabel("Status: off")
+santaSw = Santa:AddSwitch("Santa Enemy Killer", killerSwitch("Christmas Island", santaStatus, function() return warriorSw end))
 
 ;(function()
-local Winter = MW
-local W = {candy = false, gifts = false, autoTP = false, got = 0, mode = "Glide", speed = nil, lastMoveT = nil}
+local W = {candy = false, gifts = false, autoTP = false, got = 0, mode = "Glide", speed = nil}
 local skip = setmetatable({}, {__mode = "k"})
+local status, cycleStatus, buyStatus   -- labels, created in the UI section below
 
-Winter:AddLabel("Pickup Movement").TextSize = 22
-local pickupMoveDrop = Winter:AddDropdown("Auto TP movement", function(selection)
-    W.mode = (selection == "Teleport (instant)") and "Teleport" or "Glide"
-    W.lastMoveT = nil
-end)
-pickupMoveDrop:Add("Glide (speed-capped)")
-pickupMoveDrop:Add("Teleport (instant)")
-Winter:AddTextBox("Glide speed cap, studs/s (blank = 90% of WalkSpeed)", function(t)
-    local n = tonumber(t)
-    W.speed = (n and n > 0) and n or nil
-end, {["clear"] = false})
+local function say(t) pcall(function() status.Text = t end) end
+local function cycleSay(t) pcall(function() cycleStatus.Text = "Cycle: " .. t end) end
+local function buySay(t) pcall(function() buyStatus.Text = "Auto buy: " .. t end) end
 
 local function winterMoveCap()
     local h = hum()
@@ -2762,6 +2736,7 @@ local SPOTS = {
     Vector3.new(7653, 27, 6068), Vector3.new(8291, 27, 5784), Vector3.new(8107, 27, 6326),
 }
 
+----------------------------------------------------------------- candy shop travel
 local function mapName()
     local v = LP:FindFirstChild("currentMap")
     return v and v.Value or "?"
@@ -2893,20 +2868,14 @@ local function withShop(fn)
         notify("Candy Shop", "Error: " .. tostring(err), 6)
     end
 end
-Winter:AddButton("Open Candy Shop (teleports there and back)", function()
-    task.spawn(withShop, openShop)
-end)
-Winter:AddSwitch("Keep auto movement on at Candy Shop", function(on) keepMoving = on end)
 
-Winter:AddLabel("Candy Shop Auto Buy").TextSize = 22
+----------------------------------------------------------------- candy shop auto buy
 local BOOSTS = {
     {"Strength", "Strength Rush", 300}, {"Durability", "Iron Gingerbread", 300}, {"Agility", "Sleigh Speed", 200},
     {"Gems", "Gem Flurry", 350}, {"Candy", "Candy Frenzy", 600}, {"Rep", "Peppermint Pace", 200},
 }
 local picked, retryAt = {}, {}
 local refillMin, perTrip = 1, 1
-local buyStatus = Winter:AddLabel("Auto buy: off")
-local function buySay(t) pcall(function() buyStatus.Text = "Auto buy: " .. t end) end
 local function expiry(id) return tonumber(LP:GetAttribute("CandyBoost" .. id)) or 0 end
 local function candies()
     local v = LP:FindFirstChild("Candies")
@@ -2944,51 +2913,7 @@ local function buyTrip()
     comeBack()
 end
 
-for _, b in ipairs(BOOSTS) do
-    Winter:AddSwitch("Select: " .. b[2] .. " (" .. b[1] .. ", " .. b[3] .. " Candies)", function(on) picked[b[1]] = on end)
-end
-Winter:AddTextBox("Rebuy when under (minutes, default 1)", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then refillMin = n end
-end, {["clear"] = false})
-Winter:AddTextBox("Purchases per boost each trip (default 1)", function(t)
-    local n = tonumber(t)
-    if n and n >= 1 then perTrip = math.floor(n) end
-end, {["clear"] = false})
-Winter:AddSwitch("Auto buy selected boosts", function(on)
-    if not on then
-        S.autoBuy = nil
-        buySay("off")
-        return
-    end
-    local id = {}
-    S.autoBuy = id
-    retryAt = {}
-    task.spawn(function()
-        while S.autoBuy == id do
-            local need, short, any = false, false, false
-            for _, b in ipairs(BOOSTS) do
-                any = any or picked[b[1]]
-                if due(b, 0) then
-                    if candies() >= b[3] then need = true else short = true end
-                end
-            end
-            if need and not shopBusy then
-                withShop(buyTrip)
-            elseif not any then
-                buySay("select at least one boost")
-            else
-                buySay(short and "not enough Candies" or "watching your boosts")
-            end
-            task.wait(2)
-        end
-    end)
-end)
-
-Winter:AddLabel("Candy & Presents").TextSize = 22
-local status = Winter:AddLabel("Status: off")
-local function say(t) pcall(function() status.Text = t end) end
-
+----------------------------------------------------------------- candy & presents
 local function wanted(m)
     if m.Name == "Candy" then return W.candy end
     if m.Name == "Gift" then return W.gifts and not m:GetAttribute("OpeningAt") end
@@ -3109,10 +3034,7 @@ local function refresh()
     end)
 end
 
-Winter:AddSwitch("Auto collect candy", function(on) W.candy = on refresh() end)
-Winter:AddSwitch("Auto open presents", function(on) W.gifts = on refresh() end)
-Winter:AddSwitch("Auto TP to candy / presents", function(on) W.autoTP = on end)
-
+----------------------------------------------------------------- farm / presents / Muscle King
 local C = {target = 20, refill = 1}
 
 local function boostLeft()
@@ -3121,10 +3043,6 @@ local function boostLeft()
 end
 local function clock(sec) return ("%d:%02d"):format(math.floor(sec / 60), math.floor(sec % 60)) end
 local function isClosedPresent(m) return m.Name == "Gift" and not m:GetAttribute("OpeningAt") end
-
-Winter:AddLabel("Farm / Presents / Muscle King").TextSize = 22
-local cycleStatus = Winter:AddLabel("Cycle: off")
-local function cycleSay(t) pcall(function() cycleStatus.Text = "Cycle: " .. t end) end
 
 local function runCycle(id)
     local function alive() return S.cycle == id end
@@ -3143,7 +3061,8 @@ local function runCycle(id)
             task.wait(0.5)
         elseif S.mwKiller or S.king then
             S.pickupBusy = nil
-            cycleSay("paused, turn off " .. (S.mwKiller and "Million Warrior Killer" or "Auto Teleport to Muscle King"))
+            local killerName = mw.island == "Christmas Island" and "Santa Enemy Killer" or "Million Warrior Killer"
+            cycleSay("paused, turn off " .. (S.mwKiller and killerName or "Auto Teleport to Muscle King"))
             task.wait(0.5)
         elseif collecting then
             local m, part = nearest(isClosedPresent, true)
@@ -3181,7 +3100,16 @@ local function runCycle(id)
     end
 end
 
-Winter:AddSwitch("Farm / Presents / Muscle King", function(on)
+----------------------------------------------------------------- UI
+Santa:AddLabel("Candy & Presents").TextSize = 22
+status = Santa:AddLabel("Status: off")
+Santa:AddSwitch("Auto collect candy", function(on) W.candy = on refresh() end)
+Santa:AddSwitch("Auto open presents", function(on) W.gifts = on refresh() end)
+Santa:AddSwitch("Auto TP to candy / presents", function(on) W.autoTP = on end)
+
+Santa:AddLabel("Farm / Presents / Muscle King").TextSize = 22
+cycleStatus = Santa:AddLabel("Cycle: off")
+Santa:AddSwitch("Farm / Presents / Muscle King", function(on)
     if not on then
         S.cycle, S.pickupBusy = nil, nil
         cycleSay("off")
@@ -3198,13 +3126,72 @@ Winter:AddSwitch("Farm / Presents / Muscle King", function(on)
         end
     end)
 end)
-Winter:AddTextBox("Collect until x2 Strength reaches (minutes, default 20)", function(t)
+
+Santa:AddLabel("Candy Shop").TextSize = 22
+Santa:AddButton("Open Candy Shop (teleports there and back)", function()
+    task.spawn(withShop, openShop)
+end)
+Santa:AddSwitch("Keep auto movement on at Candy Shop", function(on) keepMoving = on end)
+
+buyStatus = Santa:AddLabel("Auto buy: off")
+Santa:AddSwitch("Auto buy selected boosts", function(on)
+    if not on then
+        S.autoBuy = nil
+        buySay("off")
+        return
+    end
+    local id = {}
+    S.autoBuy = id
+    retryAt = {}
+    task.spawn(function()
+        while S.autoBuy == id do
+            local need, short, any = false, false, false
+            for _, b in ipairs(BOOSTS) do
+                any = any or picked[b[1]]
+                if due(b, 0) then
+                    if candies() >= b[3] then need = true else short = true end
+                end
+            end
+            if need and not shopBusy then
+                withShop(buyTrip)
+            elseif not any then
+                buySay("select at least one boost")
+            else
+                buySay(short and "not enough Candies" or "watching your boosts")
+            end
+            task.wait(2)
+        end
+    end)
+end)
+for _, b in ipairs(BOOSTS) do
+    Santa:AddSwitch("Select: " .. b[2] .. " (" .. b[1] .. ", " .. b[3] .. " Candies)", function(on) picked[b[1]] = on end)
+end
+
+local settingsFolder = Santa:AddFolder("Santa Settings")
+local pickupMoveDrop = settingsFolder:AddDropdown("Auto TP movement", function(selection)
+    W.mode = (selection == "Teleport (instant)") and "Teleport" or "Glide"
+end)
+pickupMoveDrop:Add("Glide (speed-capped)")
+pickupMoveDrop:Add("Teleport (instant)")
+settingsFolder:AddTextBox("Glide speed cap, studs/s (blank = 90% of WalkSpeed)", function(t)
+    local n = tonumber(t)
+    W.speed = (n and n > 0) and n or nil
+end, {["clear"] = false})
+settingsFolder:AddTextBox("Collect until x2 Strength reaches (minutes, default 20)", function(t)
     local n = tonumber(t)
     if n and n > 0 then C.target = math.floor(n) end
 end, {["clear"] = false})
-Winter:AddTextBox("Go out again below (minutes, default 1)", function(t)
+settingsFolder:AddTextBox("Go out again below (minutes, default 1)", function(t)
     local n = tonumber(t)
     if n and n >= 0 then C.refill = n end
+end, {["clear"] = false})
+settingsFolder:AddTextBox("Rebuy boost when under (minutes, default 1)", function(t)
+    local n = tonumber(t)
+    if n and n >= 0 then refillMin = n end
+end, {["clear"] = false})
+settingsFolder:AddTextBox("Purchases per boost each trip (default 1)", function(t)
+    local n = tonumber(t)
+    if n and n >= 1 then perTrip = math.floor(n) end
 end, {["clear"] = false})
 end)()
 
@@ -3217,10 +3204,6 @@ Info:AddButton("Destroy GUI", function()
     end
     pcall(unequipTool, "Punch")
     pcall(function() if ringPart then ringPart:Destroy() ringPart = nil end end)
-    pcall(function()
-        local snd = SoundService:FindFirstChild("UnifiedHubSound")
-        if snd then snd:Stop() snd:Destroy() end
-    end)
     local roots = {}
     pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
     pcall(function() if gethui then table.insert(roots, gethui()) end end)
