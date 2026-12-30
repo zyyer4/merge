@@ -1399,273 +1399,353 @@ Rebirth:AddButton("Anti Rebirth (block rebirth requests)", function()
     end)
 end)
 
-local whitelist, killlist = {}, {}
-local function listText(t)
-    local names = {}
-    for n in pairs(t) do table.insert(names, n) end
-    return #names == 0 and "None" or table.concat(names, ", ")
-end
+local ringPart
+;(function()
+    local whitelist, killlist = {}, {}
+    local killTP, range, perTarget = true, 20, 4
+    local mode = "Everyone"
+    local skip = setmetatable({}, {__mode = "k"})
+    local status
+    local function say(t) pcall(function() status.Text = "Kill: " .. t end) end
 
-local function alive(p)
-    local c = p.Character
-    local h = c and c:FindFirstChildOfClass("Humanoid")
-    return h and h.Health > 0 and c:FindFirstChild("HumanoidRootPart")
-end
-local function ensurePunch()
-    local c = LP.Character
-    if not c then return false end
-    if c:FindFirstChild("Punch") then return true end
-    local t = LP.Backpack:FindFirstChild("Punch")
-    if t then t.Parent = c return true end
-    return false
-end
-local killTP = true
-local function hit(p, noTP)
-    local c = LP.Character
-    local root = alive(p)
-    local me = hrp()
-    if not (c and root and me) then return end
-    local hands = {}
-    for _, n in ipairs({"RightHand", "LeftHand", "Right Arm", "Left Arm"}) do
-        local h = c:FindFirstChild(n)
-        if h then table.insert(hands, h) end
+    local function parts(p)
+        local c = p.Character
+        local h = c and c:FindFirstChildOfClass("Humanoid")
+        local root = c and c:FindFirstChild("HumanoidRootPart")
+        if h and root and h.Health > 0 then return c, h, root end
     end
-    if #hands == 0 then return end
-    if killTP and not noTP and not S.shopping and (me.Position - root.Position).Magnitude > 4 then
-        me.CFrame = root.CFrame * CFrame.new(0, 0, 2)
+    local function inBrawl(p)
+        local c = (p or LP).Character
+        return c ~= nil and c:FindFirstChild("lastMapCFrame") ~= nil
+    end
+    -- alive, not whitelisted, not shielded, and in the same place as you (brawl or open map)
+    local function attackable(p)
+        if p == LP or whitelist[p.Name:lower()] then return end
+        local c, h, root = parts(p)
+        if not c then return end
+        if c:FindFirstChild("SpawnProtectionHighlight") or c:FindFirstChildOfClass("ForceField") then return end
+        if inBrawl(p) ~= inBrawl(LP) then return end
+        return c, h, root
+    end
+    local function onKilllist(p)
+        if killlist[p.Name:lower()] then return true end
+        local dn = p.DisplayName:lower()
+        for _, k in ipairs(S.keywords or {}) do
+            if dn:find(k, 1, true) then return true end
+        end
+        return false
+    end
+    local function karma(p)
+        local e, g = p:FindFirstChild("evilKarma"), p:FindFirstChild("goodKarma")
+        return e and e.Value or 0, g and g.Value or 0
+    end
+    local MODES = {
+        ["Everyone"] = function() return true end,
+        ["Kill list only"] = onKilllist,
+        ["Evil players (gain good karma)"] = function(p) local e, g = karma(p) return e > g end,
+        ["Good players (gain evil karma)"] = function(p) local e, g = karma(p) return g > e end,
+    }
+
+    local function punchTool()
+        return equipTool("Punch")
+    end
+    local function strike(root)
+        local c, tool = LP.Character, punchTool()
+        if not (c and tool) then return end
+        pcall(function() tool:Activate() end)
+        for _, n in ipairs({"RightHand", "LeftHand", "Right Arm", "Left Arm"}) do
+            local h = c:FindFirstChild(n)
+            if h then
+                pcall(function() firetouchinterest(h, root, 0) firetouchinterest(h, root, 1) end)
+            end
+        end
+        fire("punch")
+    end
+    local function stick(root)
+        local me = hrp()
+        if not (me and killTP) then return end
+        local gap = math.clamp((me.Size.Z + root.Size.Z) * 0.5 + 0.5, 2, 12)
+        local flat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+        flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1)
+        local spot = root.Position - flat * gap
+        me.CFrame = CFrame.lookAt(spot, Vector3.new(root.Position.X, spot.Y, root.Position.Z))
         me.AssemblyLinearVelocity = Vector3.zero
     end
-    local tool = c:FindFirstChild("Punch")
-    if not tool then ensurePunch() tool = c:FindFirstChild("Punch") end
-    if tool then
-        pcall(function() tool:Activate() end)
-    end
-    for _, h in ipairs(hands) do
-        firetouchinterest(h, root, 0)
-        firetouchinterest(h, root, 1)
-    end
-    fire("punch", "rightHand") fire("punch", "leftHand")
-end
 
-Kill:AddLabel("Setup").TextSize = 22
-local killPetDrop = Kill:AddDropdown("Select Pet (damage / durability)", function(name)
-    local f = LP.petsFolder
-    for _, folder in ipairs(f:GetChildren()) do
-        for _, pet in ipairs(folder:GetChildren()) do send(rEvents.equipPetEvent, true, "unequipPet", pet) end
-    end
-    task.wait(0.2)
-    local n = 0
-    for _, pet in ipairs(f.Unique:GetChildren()) do
-        if pet.Name == name and n < 8 then
-            send(rEvents.equipPetEvent, true, "equipPet", pet)
-            n = n + 1
-            task.wait(0.1)
-        end
-    end
-end)
-killPetDrop:Add("Wild Wizard") killPetDrop:Add("Mighty Monster")
-
-local whiteLabel = Kill:AddLabel("Whitelist: None")
-playerDrop(Kill, "Add to Whitelist", function(p) whitelist[p.Name:lower()] = true whiteLabel.Text = "Whitelist: " .. listText(whitelist) end)
-Kill:AddSwitch("Whitelist Friends", function(on)
-    S.wlFriends = on
-    local function add(p)
-        if p ~= LP and LP:IsFriendsWith(p.UserId) then whitelist[p.Name:lower()] = true end
-    end
-    if on then
-        for _, p in ipairs(Players:GetPlayers()) do pcall(add, p) end
-        whiteLabel.Text = "Whitelist: " .. listText(whitelist)
-        if not S.wlConn then
-            S.wlConn = Players.PlayerAdded:Connect(function(p) if S.wlFriends then pcall(add, p) end end)
-        end
-    end
-end)
-Kill:AddButton("Clear Whitelist", function() whitelist = {} whiteLabel.Text = "Whitelist: None" end)
-
-local killLabel = Kill:AddLabel("Killlist: None")
-playerDrop(Kill, "Add to Killlist", function(p) killlist[p.Name:lower()] = true killLabel.Text = "Killlist: " .. listText(killlist) end)
-Kill:AddTextBox("Killlist by display-name keyword (clan tag)", function(t)
-    t = t:lower():gsub("^%s+", ""):gsub("%s+$", "")
-    if t ~= "" then S.keywords = S.keywords or {} table.insert(S.keywords, t) end
-end)
-Kill:AddButton("Clear Killlist", function() killlist = {} S.keywords = {} killLabel.Text = "Killlist: None" end)
-local function onKilllist(p)
-    if killlist[p.Name:lower()] then return true end
-    local dn = p.DisplayName:lower()
-    for _, k in ipairs(S.keywords or {}) do if dn:find(k, 1, true) then return true end end
-    return false
-end
-
-Kill:AddLabel("Auto Kill").TextSize = 22
-local killTPSw = Kill:AddSwitch("Teleport to targets while killing", function(on) killTP = on end)
-pcall(function() killTPSw:Set(true) end)
-Kill:AddSwitch("Kill Everyone (except whitelist)", loopSwitch("killAll", 0.05, function()
-    ensurePunch()
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and not whitelist[p.Name:lower()] then hit(p) end
-    end
-end))
-Kill:AddSwitch("Kill Killlist", loopSwitch("killList", 0.04, function()
-    ensurePunch()
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and onKilllist(p) then hit(p) end
-    end
-end, function(on) if not on then unequipTool("Punch") end end))
-
-local function karmaSwitch(title, key, cond)
-    Kill:AddSwitch(title, loopSwitch(key, 0.01, function()
+    local function nextTarget(filter)
+        local me = hrp()
+        if not me then return end
+        local best, bestScore
         for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LP then
-                local e, g = p:FindFirstChild("evilKarma"), p:FindFirstChild("goodKarma")
-                if e and g and cond(e.Value, g.Value) then hit(p) end
-            end
-        end
-    end))
-end
-karmaSwitch("Auto Good Karma (hit evil players)", "goodKarma", function(e, g) return e > g end)
-karmaSwitch("Auto Bad Karma (hit good players)", "badKarma", function(e, g) return g > e end)
-
-Kill:AddLabel("Kill Aura").TextSize = 22
-local ringPart, deathRange = nil, 20
-local function updateRing()
-    if ringPart then ringPart.Size = Vector3.new(0.2, deathRange * 2, deathRange * 2) end
-end
-Kill:AddTextBox("Range 1-150", function(t)
-    local v = tonumber(t)
-    if v then deathRange = math.clamp(v, 1, 150) updateRing() end
-end)
-Kill:AddSwitch("Death Ring", function(on)
-    if S.ringConn then S.ringConn:Disconnect() S.ringConn = nil end
-    if on then
-        S.ringConn = RunService.Heartbeat:Connect(function()
-            local r = hrp()
-            if not r then return end
-            if ringPart then ringPart.CFrame = r.CFrame * CFrame.new(0, -2.3, 0) * CFrame.Angles(0, 0, math.rad(90)) end
-            local any = false
-            for _, p in ipairs(Players:GetPlayers()) do
-                local root = p ~= LP and not whitelist[p.Name:lower()] and alive(p)
-                if root and (r.Position - root.Position).Magnitude <= deathRange then
-                    any = true
-                    ensurePunch()
-                    hit(p, true)
+            local c, h, root = attackable(p)
+            if c and filter(p) and (skip[p] or 0) < os.clock() then
+                local dist = (root.Position - me.Position).Magnitude
+                if killTP or dist <= range then
+                    -- weakest first, nearest breaks ties
+                    local score = h.MaxHealth + dist * 0.001
+                    if not bestScore or score < bestScore then best, bestScore = p, score end
                 end
             end
-            if not any then unequipTool("Punch") end
+        end
+        return best
+    end
+
+    -- One target at a time, stay on it until it dies, gets shielded, or takes no damage.
+    local function hunt(alive, filter)
+        local target, lowest, lastHurt, kills = nil, 0, 0, 0
+        while alive() do
+            if S.shopping or S.mwKiller or S.pickupBusy then
+                say("paused, another auto movement is using your character")
+                task.wait(0.5)
+            else
+                local c, h, root
+                if target and target.Parent then c, h, root = attackable(target) end
+                if not (c and filter(target)) then
+                    if target then
+                        local _, stillAlive = parts(target)
+                        if not stillAlive then kills = kills + 1 end
+                    end
+                    target = nextTarget(filter)
+                    if target then
+                        c, h, root = attackable(target)
+                        lowest, lastHurt = h and h.Health or 0, os.clock()
+                    end
+                end
+                if target and root then
+                    if h.Health < lowest then lowest, lastHurt = h.Health, os.clock() end
+                    stick(root)
+                    strike(root)
+                    say(("%s, %s HP left (%d kills)"):format(target.DisplayName, fmt(h.Health), kills))
+                    if os.clock() - lastHurt > perTarget then
+                        skip[target] = os.clock() + 20
+                        target = nil
+                    end
+                    task.wait(0.1)
+                else
+                    say(("nobody to attack right now (%d kills)"):format(kills))
+                    task.wait(0.5)
+                end
+            end
+        end
+    end
+
+    local function startHunt(filter)
+        local id = {}
+        S.hunt = id
+        skip = setmetatable({}, {__mode = "k"})
+        task.spawn(function()
+            local ok, err = pcall(hunt, function() return S.hunt == id end, filter)
+            if not ok then
+                if S.hunt == id then S.hunt = nil end
+                say("error: " .. tostring(err))
+            end
         end)
-    else
+    end
+    local function stopHunt()
+        S.hunt = nil
+        say("off")
         unequipTool("Punch")
     end
-end)
-Kill:AddSwitch("Show Ring", function(on)
-    if on and not ringPart then
-        ringPart = Instance.new("Part")
-        ringPart.Shape, ringPart.Material = Enum.PartType.Cylinder, Enum.Material.Neon
-        ringPart.Color, ringPart.Transparency = Color3.fromRGB(50, 163, 255), 0.6
-        ringPart.Anchored, ringPart.CanCollide, ringPart.CastShadow = true, false, false
-        updateRing()
-        ringPart.Parent = workspace
+
+    Kill:AddLabel("Auto Kill").TextSize = 22
+    status = Kill:AddLabel("Kill: off")
+    local drop = Kill:AddDropdown("Targets", function(t) if MODES[t] then mode = t end end)
+    for _, name in ipairs({"Everyone", "Kill list only", "Evil players (gain good karma)", "Good players (gain evil karma)"}) do
+        drop:Add(name)
+    end
+    local killSw, winSw
+    killSw = Kill:AddSwitch("Auto Kill", function(on)
+        if on then
+            pcall(function() winSw:Set(false) end)
+            S.huntOwner = "kill"
+            startHunt(function(p) return MODES[mode](p) end)
+        elseif S.huntOwner == "kill" then
+            stopHunt()
+        end
+    end)
+    local tpSw = Kill:AddSwitch("Teleport to targets while killing", function(on) killTP = on end)
+    pcall(function() tpSw:Set(true) end)
+    Kill:AddTextBox("Skip a target after this many seconds without damage (default 4)", function(t)
+        local n = tonumber(t)
+        if n and n >= 1 then perTarget = n end
+    end, {["clear"] = false})
+
+    Kill:AddLabel("Lists").TextSize = 22
+    local function listText(t)
+        local names = {}
+        for n in pairs(t) do table.insert(names, n) end
+        return #names == 0 and "None" or table.concat(names, ", ")
+    end
+    local whiteLabel = Kill:AddLabel("Whitelist: None")
+    playerDrop(Kill, "Add to Whitelist", function(p)
+        whitelist[p.Name:lower()] = true
+        whiteLabel.Text = "Whitelist: " .. listText(whitelist)
+    end)
+    local function addFriend(p)
         task.spawn(function()
-            while ringPart do
-                local r = hrp()
-                if r then ringPart.CFrame = r.CFrame * CFrame.new(0, -2.3, 0) * CFrame.Angles(0, 0, math.rad(90)) end
-                task.wait()
-            end
-        end)
-    elseif not on and ringPart then
-        ringPart:Destroy() ringPart = nil
-    end
-end)
-
-Kill:AddLabel("Punching").TextSize = 22
-Kill:AddSwitch("Auto Punch", loopSwitch("autoPunch", 0.05, function()
-    local p = equipTool("Punch")
-    if p then
-        p:Activate()
-    end
-end, function(on) if not on then unequipTool("Punch") end end))
-Kill:AddSwitch("Auto Punch (no animation)", loopSwitch("punchNoAnim", 0.03, function()
-    equipTool("Punch")
-    fire("punch", "rightHand") fire("punch", "leftHand")
-end))
-Kill:AddSwitch("Auto Slam", loopSwitch("autoSlam", 0.1, function()
-    local t = equipTool("Ground Slam")
-    if t then
-        fire("slam")
-        t:Activate()
-    end
-end))
-
-local blockedAnims = {["rbxassetid://3638729053"] = true, ["rbxassetid://3638767427"] = true}
-Kill:AddSwitch("Remove Punch Animation", function(on)
-    if S.animConn then S.animConn:Disconnect() S.animConn = nil end
-    if on then
-        S.animConn = RunService.Heartbeat:Connect(function()
-            local h = hum()
-            if not h then return end
-            for _, t in ipairs(h:GetPlayingAnimationTracks()) do
-                local a = t.Animation
-                local n = t.Name:lower()
-                if a and (blockedAnims[a.AnimationId] or n:find("punch") or n:find("attack") or n:find("right")) then t:Stop() end
+            local ok, friend = pcall(function() return LP:IsFriendsWith(p.UserId) end)
+            if ok and friend and p ~= LP then
+                whitelist[p.Name:lower()] = true
+                whiteLabel.Text = "Whitelist: " .. listText(whitelist)
             end
         end)
     end
-end)
+    Kill:AddSwitch("Whitelist Friends", function(on)
+        S.wlFriends = on or nil
+        if not on then return end
+        for _, p in ipairs(Players:GetPlayers()) do addFriend(p) end
+        if not S.wlConn then
+            S.wlConn = Players.PlayerAdded:Connect(function(p) if S.wlFriends then addFriend(p) end end)
+        end
+    end)
+    Kill:AddButton("Clear Whitelist", function() whitelist = {} whiteLabel.Text = "Whitelist: None" end)
+    local killLabel = Kill:AddLabel("Kill list: None")
+    playerDrop(Kill, "Add to Kill List", function(p)
+        killlist[p.Name:lower()] = true
+        killLabel.Text = "Kill list: " .. listText(killlist)
+    end)
+    Kill:AddTextBox("Kill list by display-name keyword (clan tag)", function(t)
+        t = t:lower():gsub("^%s+", ""):gsub("%s+$", "")
+        if t ~= "" then S.keywords = S.keywords or {} table.insert(S.keywords, t) end
+    end)
+    Kill:AddButton("Clear Kill List", function() killlist = {} S.keywords = {} killLabel.Text = "Kill list: None" end)
 
-Kill:AddLabel("Brawls").TextSize = 22
-local brawlCfg = RS:FindFirstChild("Configs")
-local function bcfg(name) return brawlCfg and brawlCfg:FindFirstChild(name) end
-local function inBrawl(p)
-    local c = (p or LP).Character
-    return c ~= nil and c:FindFirstChild("lastMapCFrame") ~= nil
-end
-local function joinBrawl()
-    local round = bcfg("brawlRound")
-    if round then
-        send(rEvents.brawlEvent, false, "joinBrawl", round.Value)
-    else
-        send(rEvents.brawlEvent, false, "joinBrawl")
+    Kill:AddLabel("Loadout").TextSize = 22
+    local petDrop = Kill:AddDropdown("Equip 8x pet (damage / durability)", function(name)
+        task.spawn(function()
+            local f = LP:FindFirstChild("petsFolder")
+            local unique = f and f:FindFirstChild("Unique")
+            if not unique then return end
+            for _, folder in ipairs(f:GetChildren()) do
+                for _, pet in ipairs(folder:GetChildren()) do send(rEvents.equipPetEvent, true, "unequipPet", pet) end
+            end
+            task.wait(0.2)
+            local n = 0
+            for _, pet in ipairs(unique:GetChildren()) do
+                if pet.Name == name and n < 8 then
+                    send(rEvents.equipPetEvent, true, "equipPet", pet)
+                    n = n + 1
+                end
+            end
+        end)
+    end)
+    petDrop:Add("Wild Wizard") petDrop:Add("Mighty Monster")
+
+    Kill:AddLabel("Kill Aura (no teleport)").TextSize = 22
+    local function ringSize()
+        if ringPart then ringPart.Size = Vector3.new(0.2, range * 2, range * 2) end
     end
-end
-local lastJoinedRound = -1
-local function joinBrawlIfPrompted()
-    local phase, round = bcfg("brawlPhase"), bcfg("brawlRound")
-    if phase and round then
-        if phase.Value == "Joining" and round.Value ~= lastJoinedRound and not inBrawl() then
-            lastJoinedRound = round.Value
+    Kill:AddTextBox("Range 1-150 (default 20)", function(t)
+        local v = tonumber(t)
+        if v then range = math.clamp(v, 1, 150) ringSize() end
+    end, {["clear"] = false})
+    Kill:AddSwitch("Death Ring", loopSwitch("ring", 0.1, function()
+        local me = hrp()
+        if not me or S.hunt then return end
+        local best, bestDist
+        for _, p in ipairs(Players:GetPlayers()) do
+            local c, _, root = attackable(p)
+            local dist = c and (root.Position - me.Position).Magnitude
+            if dist and dist <= range and (not bestDist or dist < bestDist) then best, bestDist = root, dist end
+        end
+        if best then strike(best) end
+    end, function(on) if not on then unequipTool("Punch") end end))
+    Kill:AddSwitch("Show Ring", function(on)
+        if on and not ringPart then
+            ringPart = Instance.new("Part")
+            ringPart.Shape, ringPart.Material = Enum.PartType.Cylinder, Enum.Material.Neon
+            ringPart.Color, ringPart.Transparency = Color3.fromRGB(50, 163, 255), 0.6
+            ringPart.Anchored, ringPart.CanCollide, ringPart.CastShadow = true, false, false
+            ringSize()
+            ringPart.Parent = workspace
+            local mine = ringPart
+            task.spawn(function()
+                while ringPart == mine do
+                    local r = hrp()
+                    if r then mine.CFrame = r.CFrame * CFrame.new(0, -2.3, 0) * CFrame.Angles(0, 0, math.rad(90)) end
+                    task.wait()
+                end
+            end)
+        elseif not on and ringPart then
+            ringPart:Destroy() ringPart = nil
+        end
+    end)
+
+    Kill:AddLabel("Punching").TextSize = 22
+    Kill:AddSwitch("Auto Punch", loopSwitch("autoPunch", 0.1, function()
+        local p = punchTool()
+        if p then p:Activate() end
+    end, function(on) if not on then unequipTool("Punch") end end))
+    Kill:AddSwitch("Auto Punch (no animation)", loopSwitch("punchNoAnim", 0.1, function()
+        punchTool()
+        fire("punch")
+    end))
+    Kill:AddSwitch("Auto Slam", loopSwitch("autoSlam", 0.1, function()
+        local t = equipTool("Ground Slam")
+        if t then fire("slam") t:Activate() end
+    end))
+    local blocked = {["rbxassetid://3638729053"] = true, ["rbxassetid://3638767427"] = true}
+    Kill:AddSwitch("Remove Punch Animation", function(on)
+        if S.animConn then S.animConn:Disconnect() S.animConn = nil end
+        if on then
+            S.animConn = RunService.Heartbeat:Connect(function()
+                local h = hum()
+                if not h then return end
+                for _, t in ipairs(h:GetPlayingAnimationTracks()) do
+                    local a, n = t.Animation, t.Name:lower()
+                    if a and (blocked[a.AnimationId] or n:find("punch") or n:find("attack") or n:find("right")) then t:Stop() end
+                end
+            end)
+        end
+    end)
+
+    Kill:AddLabel("Brawls").TextSize = 22
+    local configs = RS:FindFirstChild("Configs")
+    local function cfg(name) return configs and configs:FindFirstChild(name) end
+    local function joinBrawl()
+        local round = cfg("brawlRound")
+        if round then send(rEvents.brawlEvent, false, "joinBrawl", round.Value)
+        else send(rEvents.brawlEvent, false, "joinBrawl") end
+    end
+    local joinedRound = -1
+    local function joinIfOpen()
+        local phase, round = cfg("brawlPhase"), cfg("brawlRound")
+        if phase and round and phase.Value == "Joining" and round.Value ~= joinedRound and not inBrawl() then
+            joinedRound = round.Value
             joinBrawl()
         end
-        return
     end
-    local gg = LP.PlayerGui:FindFirstChild("gameGui")
-    if gg and gg:FindFirstChild("brawlJoinLabel") and gg.brawlJoinLabel.Visible then
-        joinBrawl()
-        gg.brawlJoinLabel.Visible = false
-    end
-end
-local function brawlActive()
-    local started, phase = bcfg("brawlStarted"), bcfg("brawlPhase")
-    if phase then return phase.Value == "Active" end
-    if started then return started.Value end
-    local old = RS:FindFirstChild("brawlInProgress", true)
-    return old and old.Value
-end
+    Kill:AddSwitch("God Mode (spam join brawl)", loopSwitch("godMode", 0.3, joinBrawl))
+    Kill:AddSwitch("Auto Join Brawls", loopSwitch("autoJoin", 0.25, joinIfOpen))
+    winSw = Kill:AddSwitch("Auto Win Brawls", function(on)
+        if on then
+            pcall(function() killSw:Set(false) end)
+            S.huntOwner = "win"
+            startHunt(function(p)
+                local phase = cfg("brawlPhase")
+                return phase ~= nil and phase.Value == "Active" and inBrawl() and inBrawl(p)
+            end)
+            local id = S.hunt
+            task.spawn(function()
+                while S.hunt == id do
+                    pcall(joinIfOpen)
+                    task.wait(0.25)
+                end
+            end)
+        elseif S.huntOwner == "win" then
+            stopHunt()
+        end
+    end)
 
-Kill:AddSwitch("God Mode (spam join brawl)", loopSwitch("godMode", 0, joinBrawl))
-Kill:AddSwitch("Auto Join Brawls", loopSwitch("autoJoin", 0.25, joinBrawlIfPrompted))
-Kill:AddSwitch("Auto Win Brawls", loopSwitch("autoWin", 0.05, function()
-    joinBrawlIfPrompted()
-    if not brawlActive() then return end
-    ensurePunch()
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and (not brawlCfg or inBrawl(p)) then hit(p) end
-    end
-end))
-
-Kill:AddLabel("Players").TextSize = 22
-local specTarget
-playerDrop(Kill, "Spectate Target", function(p) specTarget = p end)
-Kill:AddSwitch("Spectate", function(on)
-    if on then
+    Kill:AddLabel("Players").TextSize = 22
+    local specTarget, followTarget
+    playerDrop(Kill, "Spectate Target", function(p) specTarget = p end)
+    Kill:AddSwitch("Spectate", function(on)
+        if not on then
+            S.spec = nil
+            workspace.CurrentCamera.CameraSubject = hum() or LP
+            return
+        end
         local id = {}
         S.spec = id
         task.spawn(function()
@@ -1675,23 +1755,20 @@ Kill:AddSwitch("Spectate", function(on)
                 task.wait(0.1)
             end
         end)
-    else
-        S.spec = nil
-        workspace.CurrentCamera.CameraSubject = hum() or LP
-    end
-end)
-
-local followTarget
-playerDrop(Kill, "Follow / Teleport To", function(p) followTarget = p end)
-Kill:AddSwitch("Follow Player", loopSwitch("follow", 0.01, function()
-    local mine, theirs = hrp(), followTarget and followTarget.Character and followTarget.Character:FindFirstChild("HumanoidRootPart")
-    if mine and theirs then
-        mine.CFrame = CFrame.new(theirs.Position - theirs.CFrame.LookVector * 3, theirs.Position)
-    end
-end))
-Kill:AddButton("Size NaN", function()
-    pcall(function() send(rEvents.changeSpeedSizeRemote, false, "changeSize", 0 / 0) end)
-end)
+    end)
+    playerDrop(Kill, "Follow / Teleport To", function(p) followTarget = p end)
+    Kill:AddSwitch("Follow Player", loopSwitch("follow", 0.05, function()
+        if S.hunt then return end
+        local me = hrp()
+        local theirs = followTarget and followTarget.Character and followTarget.Character:FindFirstChild("HumanoidRootPart")
+        if me and theirs then
+            me.CFrame = CFrame.new(theirs.Position - theirs.CFrame.LookVector * 3, theirs.Position)
+        end
+    end))
+    Kill:AddButton("Size NaN", function()
+        send(rEvents.changeSpeedSizeRemote, false, "changeSize", 0 / 0)
+    end)
+end)()
 
 Inv:AddLabel("Crystals").TextSize = 22
 ;(function()
