@@ -37,6 +37,7 @@ local PACE = {
     rep = 0.1, punch = 0.3, slam = 0.5, stomp = 0.5,
     proteinEgg = 0.25,
     equipPetEvent = 0.55, brawlEvent = 0.3,
+    openCrystalRemote = 0.65, sellPetEvent = 1.1, sellPowerUpEvent = 1.1,
     rebirthRemote = 0.5, changeSpeedSizeRemote = 0.5, openFortuneWheelRemote = 1,
     areaTravelRemote = 1, cPetShopRemote = 0.25, ultimatesRemote = 0.5, giftRemote = 0.25,
     WinterRequest = 0.5,
@@ -839,242 +840,6 @@ Farm:AddSwitch("Rock + Tool Combo (uses selected tool & rock)", loopSwitch("comb
     end
     fire("punch", "rightHand") fire("punch", "leftHand")
 end))
-
-;(function()
-    local VALUES = {
-        {"industrial", 40.5}, {"jungle", 16.25}, {"muscle king", 12.5}, {"legends", 2.5}, {"inferno", 1.125},
-        {"mystic", 0.75}, {"frozen", 0.375}, {"golden", 0.2}, {"large", 0.075}, {"punching", 0.05}, {"tiny", 0.025},
-    }
-    local kind, wantLevel, wantXP, glitchAfter = "Pet", nil, 0, false
-    local learned, scale, learnedAt = {}, 1, nil
-
-    Farm:AddLabel("Pet / Aura XP (glitch setup)").TextSize = 22
-    local status = Farm:AddLabel("XP: idle")
-    local function say(t) pcall(function() status.Text = "XP: " .. t end) end
-
-    local function item()
-        if kind == "Aura" then
-            local v = LP:FindFirstChild("equippedPowerUp")
-            local it = v and v.Value
-            if not (it and it:FindFirstChild("level") and it:FindFirstChild("exp")) then return end
-            local m = RS.Configs:FindFirstChild("auraExpMultipliers")
-            m = m and m:FindFirstChild(it.Parent.Name)
-            return it, (m and m.Value) or 1
-        end
-        local equipped = LP:FindFirstChild("equippedPets")
-        if not equipped then return end
-        for _, slot in ipairs(equipped:GetChildren()) do
-            local ref = slot:FindFirstChild("petReference")
-            local it = slot.Value and ref and ref.Value
-            if it and it:FindFirstChild("level") and it:FindFirstChild("exp") then
-                local m = RS.Configs.petExpMultipliers:FindFirstChild(it.Parent.Name)
-                if m then return it, m.Value end
-            end
-        end
-    end
-    local function startOf(level, mult)
-        if kind == "Aura" then return mult * (300 * (level - 1) + 150 * level * (level - 1)) end
-        return mult * level * (level - 1) / 2
-    end
-    local function levelOf(total, mult)
-        local level = 1
-        while level < 20 and startOf(level + 1, mult) <= total do level = level + 1 end
-        return level
-    end
-    local function totalOf(it, mult) return startOf(it.level.Value, mult) + it.exp.Value end
-    local function onBoundary(total, from, mult)
-        for level = levelOf(from, mult) + 1, 20 do
-            if math.abs(startOf(level, mult) - total) < 0.001 then return true end
-        end
-        return false
-    end
-
-    local function valueOf(name)
-        name = name:lower()
-        for _, v in ipairs(VALUES) do
-            if name:find(v[1], 1, true) then return v[2] end
-        end
-    end
-    local function gainOf(model)
-        local reb = LP.leaderstats and LP.leaderstats:FindFirstChild("Rebirths")
-        reb = (reb and reb.Value) or 0
-        if reb ~= learnedAt then learned, scale, learnedAt = {}, 1, reb end
-        if learned[model.Name] then return learned[model.Name] end
-        local value = valueOf(model.Name)
-        if value then return (reb + 20) * value * scale end
-    end
-    local function usableRocks()
-        local dur = LP:FindFirstChild("Durability") and LP.Durability.Value or 0
-        local list, seen = {}, {}
-        for _, e in ipairs(rockEntries) do
-            local g = e.model.Parent and e.need <= dur and not seen[e.model.Name] and gainOf(e.model)
-            if g and g >= 1 and math.abs(g - math.floor(g + 0.5)) < 0.001 then
-                seen[e.model.Name] = true
-                table.insert(list, {model = e.model, part = e.part, gain = math.floor(g + 0.5)})
-            end
-        end
-        table.sort(list, function(a, b) return a.gain > b.gain end)
-        return list
-    end
-    local function gcdOf(list)
-        local g = 0
-        for _, r in ipairs(list) do
-            local a, b = g, r.gain
-            while b ~= 0 do a, b = b, a % b end
-            g = a
-        end
-        return g
-    end
-
-    local function nextRock(total, target, mult, list)
-        local window = 4 * list[1].gain
-        if target - total > window then
-            for _, r in ipairs(list) do
-                if not onBoundary(total + r.gain, total, mult) then return r end
-            end
-            return
-        end
-        local first, queue, head = {[total] = false}, {total}, 1
-        while queue[head] do
-            local c = queue[head]
-            head = head + 1
-            for _, r in ipairs(list) do
-                local n = c + r.gain
-                if n <= target and first[n] == nil and not onBoundary(n, c, mult) then
-                    first[n] = first[c] or r
-                    if n == target then return first[n] end
-                    queue[#queue + 1] = n
-                end
-            end
-        end
-    end
-
-    local function punch(rock, it, mult, patience)
-        equipTool("Punch")
-        local name = punchRight and "LeftHand" or "RightHand"
-        local c = LP.Character
-        local hand = c and (c:FindFirstChild(name) or c:FindFirstChild(punchRight and "Left Arm" or "Right Arm"))
-        if not hand then return 0 end
-        local before, was = totalOf(it, mult), punchRight
-        firetouchinterest(rock, hand, 0)
-        firetouchinterest(rock, hand, 1)
-        local tries = 0
-        repeat
-            fire("punch", "rightHand")
-            tries = tries + 1
-            if punchRight == was then task.wait(0.05) end
-        until punchRight ~= was or tries > 40
-        local t0 = os.clock()
-        while os.clock() - t0 < (patience or 1.2) and totalOf(it, mult) == before do task.wait(0.05) end
-        task.wait(0.15)
-        return totalOf(it, mult) - before
-    end
-
-    local function run(id)
-        local fails, punches = 0, 0
-        while S.autoXP == id do
-            local it, mult = item()
-            if not it then say("equip a " .. kind:lower() .. " first") return end
-            if not wantLevel then say("set a target level first") return end
-            local total, target = totalOf(it, mult), startOf(wantLevel, mult) + wantXP
-            local now = ("level %d, %d xp"):format(it.level.Value, it.exp.Value)
-            if math.abs(total - target) < 0.001 then
-                say("ready at " .. now .. " (" .. punches .. " punches)")
-                if not glitchAfter then notify("Auto XP", "Target reached. Ready to glitch.", 8) return end
-                local rock = selectedRockModel
-                if not rock then say("ready, but pick your glitch rock in Select Rock") return end
-                local part = rockPart(rock)
-                while S.autoXP == id and glitchAfter do
-                    say("glitching on " .. rock.Name .. ", pet stays at " .. now)
-                    if math.abs(punch(part, it, mult, 0.2)) > 0.001 then say("XP moved, stopped") return end
-                end
-                return
-            end
-            if total > target then say("already past the target (" .. now .. ")") return end
-            local list = usableRocks()
-            if #list == 0 then say("no usable rock (check your durability)") return end
-            if (target - total) % gcdOf(list) > 0.001 then
-                say("can't land on that exact XP with these rocks, try " .. (gcdOf(list)) .. " XP more or less")
-                return
-            end
-            local rock = punches == 0 and list[#list] or nextRock(total, target, mult, list)
-            if punches == 0 and (total + rock.gain > target or onBoundary(total + rock.gain, total, mult)) then
-                rock = nextRock(total, target, mult, list)
-            end
-            if not rock then say("no safe punch order reaches that XP") return end
-            say(("%s -> target level %d, %d xp (%s)"):format(now, wantLevel, wantXP, rock.model.Name))
-            local predicted = rock.gain
-            local gained = punch(rock.part, it, mult)
-            if gained > 0.001 then
-                fails, punches = 0, punches + 1
-                if not learned[rock.model.Name] then scale = scale * gained / predicted end
-                learned[rock.model.Name] = gained
-            else
-                fails = fails + 1
-                if fails >= 5 then say("punches aren't giving XP, stopped") return end
-            end
-        end
-    end
-
-    local drop = Farm:AddDropdown("XP for: Pet or Aura", function(t) kind = t end)
-    drop:Add("Pet")
-    drop:Add("Aura")
-    local function number(t) return tonumber((tostring(t):gsub(",", ""))) end
-    Farm:AddTextBox("Target level (1-19)", function(t)
-        local n = number(t)
-        if n and n >= 1 and n <= 19 then wantLevel = math.floor(n) say("target level " .. wantLevel .. ", " .. wantXP .. " xp") end
-    end, {["clear"] = false})
-    Farm:AddTextBox("Target XP inside that level", function(t)
-        local n = number(t)
-        if n and n >= 0 then wantXP = math.floor(n) say("target level " .. tostring(wantLevel) .. ", " .. wantXP .. " xp") end
-    end, {["clear"] = false})
-    local function findBest()
-        local it, mult = item()
-        local rock = selectedRockModel
-        if not it then say("equip a " .. kind:lower() .. " first") return end
-        local list = usableRocks()
-        if rock and next(learned) == nil and #list > 0 then
-            local small = list[#list]
-            say("measuring your XP per punch...")
-            local gained = punch(small.part, it, mult)
-            if gained <= 0.001 then say("that test punch gave no XP, try again") return end
-            scale, learned[small.model.Name] = scale * gained / small.gain, gained
-        end
-        local g = rock and gainOf(rock)
-        if not g then say("pick your glitch rock in Select Rock first") return end
-        if math.abs(g - math.floor(g + 0.5)) > 0.001 then say("that rock gives a fraction of XP at your rebirths") return end
-        g = math.floor(g + 0.5)
-        local total = totalOf(it, mult)
-        list = usableRocks()
-        local step = math.max(1, gcdOf(list))
-        local best, bestJump
-        for last = 1, 19 do
-            local target = startOf(last + 1, mult) - g
-            if target >= total and (target - total) % step == 0 then
-                local level = levelOf(target, mult)
-                local jump = last - level + 1
-                if target - startOf(level, mult) > 0 or target == total then
-                    if not bestJump or jump > bestJump then best, bestJump = target, jump end
-                end
-            end
-        end
-        if not best then say("at your rebirths, no exact glitch start can be reached for this rock") return end
-        wantLevel = levelOf(best, mult)
-        wantXP = best - startOf(wantLevel, mult)
-        say(("best target: level %d, %d xp (%d levels per punch)"):format(wantLevel, wantXP, bestJump))
-    end
-    Farm:AddButton("Find best glitch target (uses Select Rock)", function() task.spawn(findBest) end)
-    Farm:AddSwitch("Keep glitching once ready", function(on) glitchAfter = on end)
-    Farm:AddSwitch("Auto XP to target", function(on)
-        if not on then S.autoXP = nil say("idle") return end
-        local id = {}
-        S.autoXP = id
-        task.spawn(function()
-            local ok, err = pcall(run, id)
-            if not ok then say("error: " .. tostring(err)) end
-        end)
-    end)
-end)()
 
 Farm:AddLabel("Machines").TextSize = 22
 local gymPos = {
@@ -1928,33 +1693,74 @@ Kill:AddButton("Size NaN", function()
     pcall(function() send(rEvents.changeSpeedSizeRemote, false, "changeSize", 0 / 0) end)
 end)
 
-Inv:AddLabel("Pet Shop").TextSize = 22
-local petList = {
-    "Blue Birdie", "Orange Hedgehog", "Red Kitty", "Blue Bunny", "Silver Dog",
-    "Dark Vampy", "Dark Golem", "Green Butterfly", "Yellow Butterfly",
-    "Crimson Falcon", "Purple Dragon", "Orange Pegasus", "Purple Falcon", "Red Dragon", "White Pegasus",
-    "Frostwave Legends Penguin", "Phantom Genesis Dragon", "Eternal Strike Leviathan",
-    "Blue Pheonix", "Blue Firecaster", "Golden Pheonix", "Red Firecaster", "Green Firecaster", "White Pheonix",
-    "Dark Legends Manticore", "Ultimate Supernova Pegasus", "Lightning Strike Phantom", "Golden Viking", "Gold Warrior",
-    "Infernal Dragon", "Ultra Birdie", "Magic Butterfly", "Aether Spirit Bunny", "Cybernetic Showdown Dragon",
-    "Darkstar Hunter", "Muscle Sensei", "Neon Guardian",
-}
+Inv:AddLabel("Crystals").TextSize = 22
+;(function()
+    local order = {"Sky Eclipse Crystal", "Battle Legends Crystal", "Dark Nebula Crystal", "Galaxy Oracle Crystal"}
+    local contents = {
+        ["Sky Eclipse Crystal"] = {"Screaming Bones", "Boy Wonder", "Chops", "Masked Marksman"},
+        ["Battle Legends Crystal"] = {"Alien Girl", "Green-Fly", "Ice Ice", "Slitherman", "Hank", "Gold Warrior"},
+        ["Dark Nebula Crystal"] = {"Smiley", "Mr. Serious", "Mask Of Gold", "A. Anatomy", "Sir Flame", "Sky Hawk"},
+        ["Galaxy Oracle Crystal"] = {"Ultra Inferno Aura", "Azure Tundra Aura", "Eternal Strike Leviathan",
+            "Lightning Strike Phantom", "Darkstar Hunter", "Muscle King Aura"},
+    }
+    local selected = order[1]
+    local sell, tried = {}, setmetatable({}, {__mode = "k"})
+
+    local drop = Inv:AddDropdown("Crystal", function(t) if contents[t] then selected = t end end)
+    for _, name in ipairs(order) do drop:Add(name) end
+    Inv:AddLabel("Opens " .. order[1] .. " until you pick another. Stand next to it.")
+    Inv:AddSwitch("Auto Open Crystal", loopSwitch("openCrystal", 0.65, function()
+        send(rEvents.openCrystalRemote, false, "openCrystal", selected)
+    end))
+
+    local function equipped()
+        local set = {}
+        local ep = LP:FindFirstChild("equippedPets")
+        for _, slot in ipairs(ep and ep:GetChildren() or {}) do
+            local ref = slot:FindFirstChild("petReference")
+            if ref and ref.Value then set[ref.Value] = true end
+        end
+        local aura = LP:FindFirstChild("equippedPowerUp")
+        if aura and aura.Value then set[aura.Value] = true end
+        return set
+    end
+    local function sellOne()
+        local worn, now = equipped(), os.clock()
+        for _, source in ipairs({{"petsFolder", "sellPetEvent", "sellPet"}, {"powerUpsFolder", "sellPowerUpEvent", "sellPowerUp"}}) do
+            local folder = LP:FindFirstChild(source[1])
+            for _, item in ipairs(folder and folder:GetDescendants() or {}) do
+                if sell[item.Name] and not worn[item] and now - (tried[item] or -10) >= 3 then
+                    tried[item] = now
+                    send(rEvents:FindFirstChild(source[2]), false, source[3], item)
+                    return
+                end
+            end
+        end
+    end
+    Inv:AddSwitch("Auto Sell (only the ones you switch on below)", loopSwitch("sellPets", 1.1, sellOne, function(on)
+        if on and not next(sell) then notify("Auto Sell", "Nothing is set to sell yet. Open a crystal folder below.", 6) end
+    end))
+    for _, crystal in ipairs(order) do
+        local folder = Inv:AddFolder("Sell list: " .. crystal)
+        for _, pet in ipairs(contents[crystal]) do
+            folder:AddSwitch("Sell " .. pet, function(on) sell[pet] = on or nil end)
+        end
+    end
+end)()
+
 local auraList = {
     "Blue Aura", "Green Aura", "Purple Aura", "Red Aura", "Yellow Aura", "Electro", "Lightning", "Power Lightning",
     "Dark Lightning", "Inferno", "Dark Storm", "Supernova", "Purple Nova", "Ultra Inferno", "Azure Tundra",
     "Grand Supernova", "Astral Electro", "Dark Electro", "Enchanted Mirage", "Ultra Mirage", "Unstable Mirage",
     "Muscle King", "Entropic Blast", "Eternal Megastrike",
 }
-local selPet, selAura, selUlt = petList[1], auraList[1], nil
-local pd = Inv:AddDropdown("Select Pet", function(t) selPet = t end)
-for _, n in ipairs(petList) do pd:Add(n) end
+local selAura, selUlt = auraList[1], nil
 local function buyer(getName)
     return function()
         local item = RS.cPetShopFolder:FindFirstChild(getName())
         if item then send(RS.cPetShopRemote, false, item) end
     end
 end
-Inv:AddSwitch("Auto Buy Pet", loopSwitch("buyPet", 0.1, buyer(function() return selPet end)))
 Inv:AddLabel("Auras").TextSize = 22
 local ad = Inv:AddDropdown("Select Aura", function(t) selAura = t end)
 for _, n in ipairs(auraList) do ad:Add(n) end
@@ -2137,217 +1943,76 @@ end
 packCalc("Pack Damage Calculator", "Base strength", 0.10)
 packCalc("Pack Durability Calculator", "Base durability", 1.5)
 
-local RebirthCalc = Calc:AddFolder("Rebirth Requirement Calculator")
-local liveStats = LP:FindFirstChild("leaderstats")
-local currentRebirths = math.max(0, math.floor(tonumber(liveStats and liveStats:FindFirstChild("Rebirths") and liveStats.Rebirths.Value) or 0))
-local targetRebirths = currentRebirths + 1
-local liveStrength = (liveStats and liveStats:FindFirstChild("Strength")) or LP:FindFirstChild("Strength")
-local currentStrength = math.max(0, tonumber(liveStrength and liveStrength.Value) or 0)
-local speedySallyCount, goldenRebirthLevel = 0, 0
-RebirthCalc:AddTextBox("Current rebirths", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then currentRebirths = math.floor(n) end
-end, {["clear"] = false})
-RebirthCalc:AddTextBox("Target rebirths", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then targetRebirths = math.floor(n) end
-end, {["clear"] = false})
-RebirthCalc:AddTextBox("Current strength (e.g. 2.5Qa, 500T)", function(t)
-    currentStrength = math.max(0, parseAmount(t))
-end, {["clear"] = false})
-RebirthCalc:AddTextBox("Equipped Speedy Sally count (0-9)", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then speedySallyCount = math.clamp(math.floor(n), 0, 9) end
-end, {["clear"] = false})
-RebirthCalc:AddTextBox("Golden Rebirth level", function(t)
-    local n = tonumber(t)
-    if n and n >= 0 then goldenRebirthLevel = math.floor(n) end
-end, {["clear"] = false})
-local rebirthCalcResult = RebirthCalc:AddLabel("Enter your values and press Calculate.")
-RebirthCalc:AddButton("Calculate Rebirths", function()
-    if targetRebirths <= currentRebirths then
-        rebirthCalcResult.Text = "Target rebirths must be greater than current rebirths."
-        return
-    end
-    local steps = targetRebirths - currentRebirths
-    local discount = math.max(1 - (math.min(speedySallyCount, 9) + goldenRebirthLevel) * 0.10, 0.10)
-    local nextBase = 10000 + currentRebirths * 5000
-    local nextNeed = math.ceil(nextBase * discount)
-    local totalBase = steps * nextBase + 5000 * steps * (steps - 1) / 2
-    local totalNeed = math.ceil(totalBase * discount)
-    local extra = math.max(0, totalNeed - currentStrength)
-    rebirthCalcResult.Text = string.format(
-        "Next rebirth: %s strength\nTotal for %s -> %s: %s strength\nAdditional strength needed after your current strength: %s\nDiscount multiplier: %.0f%%",
-        fmt(nextNeed), commas(currentRebirths), commas(targetRebirths), fmt(totalNeed), fmt(extra), discount * 100)
-end)
-
-local RebirthGlitch = Calc:AddFolder("Rebirth Glitch Calculator")
-local RB_ROCKS = {
-    {"Industrial", 40500}, {"Ancient Jungle", 16250}, {"Muscle King", 12500},
-    {"Legends", 2500}, {"Inferno", 1125}, {"Mystic", 750}, {"Frozen", 375},
-    {"Golden", 200}, {"Large", 75}, {"Punching", 50}, {"Tiny", 25},
-}
-local RB_RARITIES = {
-    {"Basic pet", 250, 250, 1}, {"Uncommon pet", 500, 500, 2},
-    {"Rare pet", 750, 750, 3}, {"Epic pet", 1000, 1000, 4},
-    {"Unique pet", 1250, 1250, 5}, {"Mythic pet", 1500, 1500, 6},
-    {"Unique aura", 3000, 1500, 5},
-}
-local rbMaxLevel = 20
-local rbRebirths, rbLevel, rbXP = 18980, 1, 0
-local rbRockIndex, rbRarityIndex = 3, 5
-
-local function rbComma(n)
-    local s = tostring(math.floor(n))
-    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-    return (out:gsub("^,", ""))
 end
-local function rbCum(a, d, level)
-    return a * (level - 1) + d * ((level - 1) * (level - 2) // 2)
-end
-local function rbToState(a, d, total)
-    for level = 1, rbMaxLevel - 1 do
-        if total < rbCum(a, d, level + 1) then
-            return level, total - rbCum(a, d, level)
-        end
+;(function()
+    local UNITS = {k = 1e3, m = 1e6, b = 1e9, t = 1e12, qa = 1e15, qi = 1e18, sx = 1e21, sp = 1e24}
+    local function parse(text)
+        local num, suf = tostring(text):gsub(",", ""):gsub("%s+", ""):lower():match("^([%d%.]+)(%a*)$")
+        num = tonumber(num)
+        if not num or num <= 0 then return nil end
+        if suf == "" then return num end
+        return UNITS[suf] and num * UNITS[suf] or nil
     end
-end
-local function rbSetText(label, text)
-    pcall(function() label.Text = text end)
-end
-
-RebirthGlitch:AddLabel("REBIRTH GLITCH CALCULATOR").TextSize = 22
-local rbCapDrop = RebirthGlitch:AddDropdown("Maximum pet / aura level", function(selection)
-    rbMaxLevel = (selection == "30 levels") and 30 or 20
-end)
-rbCapDrop:Add("20 levels")
-rbCapDrop:Add("30 levels")
-local rbInput = RebirthGlitch:AddFolder("Start State")
-local rbRebirthInput = rbInput:AddTextBox("Rebirths", function(t)
-    local n = tonumber(t)
-    if n then rbRebirths = n end
-end, {["clear"] = false})
-local rbLevelInput = rbInput:AddTextBox("Start level (1 to one below the selected cap)", function(t)
-    local n = tonumber(t)
-    if n then rbLevel = n end
-end, {["clear"] = false})
-local rbXPInput = rbInput:AddTextBox("XP in that level", function(t)
-    local n = tonumber(t)
-    if n then rbXP = n end
-end, {["clear"] = false})
-
-local rbChoices = RebirthGlitch:AddFolder("Rock and Rarity")
-local rbRockDrop = rbChoices:AddDropdown("Rock", function(selection)
-    for i, entry in ipairs(RB_ROCKS) do
-        if entry[1] == selection then rbRockIndex = i break end
+    local function duration(sec)
+        if sec > 31536000 * 9999 then return "9999+ yr" end
+        sec = math.floor(sec)
+        local y, d = math.floor(sec / 31536000), math.floor(sec % 31536000 / 86400)
+        local h, m = math.floor(sec % 86400 / 3600), math.floor(sec % 3600 / 60)
+        return (y > 0 and (y .. "y ") or "") .. ((y > 0 or d > 0) and (d .. "d ") or "") .. h .. "h " .. m .. "m"
     end
-end)
-for _, entry in ipairs(RB_ROCKS) do rbRockDrop:Add(entry[1]) end
-local rbRarityDrop = rbChoices:AddDropdown("Rarity", function(selection)
-    for i, entry in ipairs(RB_RARITIES) do
-        if entry[1] == selection then rbRarityIndex = i break end
+    local function stat(name)
+        local ls = LP:FindFirstChild("leaderstats")
+        local v = (ls and ls:FindFirstChild(name)) or LP:FindFirstChild(name)
+        return v and tonumber(v.Value)
     end
-end)
-for _, entry in ipairs(RB_RARITIES) do rbRarityDrop:Add(entry[1]) end
-
-local rbXPResult = RebirthGlitch:AddLabel("XP per rep: -")
-local rbVerdict = RebirthGlitch:AddLabel("Enter values and press Calculate.")
-local rbResults = RebirthGlitch:AddLabel("Results will appear here.")
-RebirthGlitch:AddButton("Calculate Rebirth Glitch", function()
-    local rock = RB_ROCKS[rbRockIndex][2]
-    local rarity = RB_RARITIES[rbRarityIndex]
-    local a, d, per = rarity[2], rarity[3], rarity[4]
-    local reb, level, xp = rbRebirths, rbLevel, rbXP
-    if reb < 0 or reb % 1 ~= 0 or level < 1 or level >= rbMaxLevel or level % 1 ~= 0
-        or xp < 0 or xp % 1 ~= 0 or xp >= a + d * (level - 1) then
-        rbSetText(rbXPResult, "XP per rep: -")
-        rbSetText(rbVerdict, "Check numbers: whole-number rebirths, a valid start level below the selected cap, and XP below the level cost.")
-        rbSetText(rbResults, "")
-        return
+    local rows = {
+        {title = "Rebirths", read = function() return stat("Rebirths") end},
+        {title = "Strength", read = function() return stat("Strength") end},
+        {title = "Max HP", read = function() local h = hum() return h and h.MaxHealth end},
+    }
+    Calc:AddLabel("Time To Target").TextSize = 22
+    for _, row in ipairs(rows) do
+        row.samples = {}
+        Calc:AddTextBox(row.title .. " target (e.g. 50k, 1.72Qa)", function(t)
+            row.target = parse(t)
+        end, {["clear"] = false})
+        row.label = Calc:AddLabel(row.title .. " ETA: enter a target")
     end
-
-    local milli = (reb + 20) * rock
-    local exact = milli % 1000 == 0
-    rbSetText(rbXPResult, "XP per rep: " .. rbComma(milli // 1000)
-        .. (exact and "" or "." .. string.format("%03d", milli % 1000)))
-    if not exact then
-        rbSetText(rbVerdict, "XP per rep is not a whole number, so this cannot glitch on this rock.")
-        rbSetText(rbResults, "")
-        return
-    end
-
-    local earnedXP = milli // 1000
-    local startTotal = rbCum(a, d, level) + xp
-    local hitLevel
-    for target = level + 1, rbMaxLevel do
-        if startTotal + earnedXP == rbCum(a, d, target) then hitLevel = target end
-    end
-    rbSetText(rbVerdict, hitLevel
-        and string.format("GLITCH WORKS! Level %d + %s XP lands on level %d for +%d stats per punch.",
-            level, rbComma(xp), hitLevel, (hitLevel - level) * per)
-        or string.format("Level %d + %s XP will not glitch here. See working start states below.",
-            level, rbComma(xp)))
-
-    local lines = {"START STATES THAT WORK"}
-    local found, bestSetup = false, nil
-    for target = 2, rbMaxLevel do
-        local total = rbCum(a, d, target) - earnedXP
-        if total >= 0 then
-            local startLevel, startXP = rbToState(a, d, total)
-            if startLevel then
-                found = true
-                local jump = target - startLevel
-                if not bestSetup or jump > bestSetup.jump then
-                    bestSetup = {level = startLevel, xp = startXP, target = target, jump = jump}
+    local function update()
+        local now = os.clock()
+        for _, row in ipairs(rows) do
+            local value, list = row.read(), row.samples
+            if value then
+                if #list > 0 and value < list[#list].v then table.clear(list) end
+                table.insert(list, {t = now, v = value})
+                while #list > 2 and now - list[1].t > 60 do table.remove(list, 1) end
+            end
+            local text = "enter a target"
+            if row.target then
+                local first, last = list[1], list[#list]
+                local rate = 0
+                if first and last.t - first.t > 0.25 then rate = (last.v - first.v) / (last.t - first.t) end
+                if not value then
+                    text = "can't read this stat"
+                elseif value >= row.target then
+                    text = fmt(row.target) .. " reached"
+                elseif rate <= 0 then
+                    text = fmt(row.target) .. ", waiting for gains"
+                else
+                    text = fmt(row.target) .. " in " .. duration((row.target - value) / rate)
                 end
-                table.insert(lines, string.format("Lvl %d + %s XP -> Lvl %d (+%d)",
-                    startLevel, rbComma(startXP), target, jump * per))
             end
+            row.label.Text = row.title .. " ETA: " .. text
         end
     end
-    if bestSetup then
-        table.insert(lines, 2, string.format("BEST START: Level %d + %s XP -> Level %d (+%d stats per punch)",
-            bestSetup.level, rbComma(bestSetup.xp), bestSetup.target, bestSetup.jump * per))
-    else
-        table.insert(lines, "None at these rebirths.")
-    end
-    table.insert(lines, ("Maximum possible at this cap: +%d stats per punch"):format((rbMaxLevel - 1) * per))
-
-    table.insert(lines, "")
-    table.insert(lines, "REBIRTHS THAT WORK FROM YOUR START")
-    local any = false
-    for target = level + 1, rbMaxLevel do
-        local neededXP = rbCum(a, d, target) - startTotal
-        if (neededXP * 1000) % rock == 0 then
-            local neededRebirths = (neededXP * 1000) // rock - 20
-            if neededRebirths >= 0 then
-                any = true
-                table.insert(lines, string.format("Lvl %d: %s rebirths (+%d)%s",
-                    target, rbComma(neededRebirths), (target - level) * per,
-                    neededRebirths == reb and "  <- you" or ""))
-            end
+    local first = rows[1].label
+    task.spawn(function()
+        while first:IsDescendantOf(game) do
+            pcall(update)
+            task.wait(0.5)
         end
-    end
-    if not any then table.insert(lines, "None on this rock from this start state.") end
-
-    table.insert(lines, "")
-    table.insert(lines, "REBIRTHS THAT WORK WITH A FRESH LEVEL 1 PET")
-    local freshAny = false
-    for target = 2, rbMaxLevel do
-        local freshXP = rbCum(a, d, target)
-        if (freshXP * 1000) % rock == 0 then
-            local freshRebirths = (freshXP * 1000) // rock - 20
-            if freshRebirths >= 0 then
-                freshAny = true
-                table.insert(lines, string.format("Lvl %d: %s rebirths (+%d)",
-                    target, rbComma(freshRebirths), (target - 1) * per))
-            end
-        end
-    end
-    if not freshAny then table.insert(lines, "None on this rock for a fresh level 1 pet.") end
-    rbSetText(rbResults, table.concat(lines, "\n"))
-end)
-end
+    end)
+end)()
 
 ----------------------------------------------------------------------
 -- Enemy killer engine (shared by the Warrior Killer and Santa Island tabs)
